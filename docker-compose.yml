@@ -1,0 +1,10 @@
+services:
+  library:
+    build: .
+    container_name: moji-ddc-library
+    ports:
+      # เปิดเฉพาะเครื่องตัวเองเพื่อความปลอดภัย (ถ้าต้องการเปิดให้เครื่องอื่นในวง LAN ให้เปลี่ยนเป็น "3000:3000")
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
