@@ -1,6 +1,7 @@
 'use strict';
 
 const state = {
+  user: null,
   ddc: [],
   ddcCounts: [],
   settings: { loan_days: 7, fine_per_day: 5 },
@@ -13,6 +14,10 @@ const state = {
   cachedMembers: [],
   cachedAvailableBooks: [],
 };
+
+function isAdmin() {
+  return state.user?.role === 'admin';
+}
 
 const STATUS_LABELS = {
   available: 'ว่าง',
@@ -69,8 +74,13 @@ async function api(url, options = {}) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(body);
   }
-  const res = await fetch(url, { ...options, headers, body });
+  const res = await fetch(url, { ...options, headers, body, credentials: 'same-origin' });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && state.user && !url.startsWith('/api/auth/')) {
+    state.user = null;
+    applyAuthView(null);
+    showToast('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่', true);
+  }
   if (!res.ok) throw new Error(data.error || `เกิดข้อผิดพลาด (${res.status})`);
   return data;
 }
@@ -151,9 +161,13 @@ function updatePolicyLabels() {
 }
 
 function switchTab(tabName) {
+  if (!state.user) return;
+  if (!isAdmin() && (tabName === 'dashboard' || tabName === 'loans' || tabName === 'members')) {
+    tabName = 'books';
+  }
   state.activeTab = tabName;
   for (const btn of document.querySelectorAll('.tab')) {
-    const active = btn.dataset.tab === tabName;
+    const active = !btn.hidden && btn.dataset.tab === tabName;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
     btn.setAttribute('tabindex', active ? '0' : '-1');
@@ -165,6 +179,148 @@ function switchTab(tabName) {
   else if (tabName === 'loans') loadLoansTab();
   else if (tabName === 'books') loadBooks();
   else if (tabName === 'members') loadMembers();
+  else if (tabName === 'my-loans') loadMyLoans();
+}
+
+async function applyAuthView(user) {
+  state.user = user;
+  const authScreen = $('auth-screen');
+  const appShell = $('app-shell');
+
+  if (!user) {
+    for (const d of document.querySelectorAll('dialog[open]')) d.close();
+    appShell.hidden = true;
+    authScreen.hidden = false;
+    $('login-form').reset();
+    $('register-form').reset();
+    $('login-error').hidden = true;
+    $('register-error').hidden = true;
+    return;
+  }
+
+  const admin = user.role === 'admin';
+  authScreen.hidden = true;
+  appShell.hidden = false;
+
+  const badge = $('user-role-badge');
+  badge.textContent = admin ? 'แอดมิน (บรรณารักษ์)' : 'สมาชิกผู้ยืม';
+  badge.classList.toggle('is-admin', admin);
+  $('user-display-name').textContent = user.name || user.username;
+  $('user-username-label').textContent = `@${user.username}${user.department ? ' · ' + user.department : ''}`;
+  $('user-code-label').textContent = user.member_code || '';
+  $('rail-role-subtitle').textContent = admin ? 'โหมดผู้ดูแลระบบ (เต็มสิทธิ์)' : 'โหมดสมาชิก (สืบค้นและดูการยืม)';
+  $('books-panel-sub').textContent = admin
+    ? 'ค้นหา กรองตามหมวดหมู่ 000–900 และจัดการทะเบียนหนังสือ'
+    : 'สืบค้น กรองตามหมวดดิวอี้ 000–900 และตรวจสอบสถานะหนังสือบนชั้น';
+
+  for (const node of document.querySelectorAll('[data-admin-only]')) {
+    node.hidden = !admin;
+  }
+  for (const node of document.querySelectorAll('[data-member-only]')) {
+    node.hidden = admin;
+  }
+  for (const tabBtn of document.querySelectorAll('.tab[data-role]')) {
+    const role = tabBtn.dataset.role;
+    tabBtn.hidden = (role === 'admin' && !admin) || (role === 'member' && admin);
+  }
+
+  state.selectedDdc = '';
+  updateDdcPills();
+  $('book-search').value = '';
+  $('global-search').value = '';
+
+  if (admin) {
+    switchTab('dashboard');
+  } else {
+    $('my-member-code-tag').textContent = `รหัสสมาชิก ${user.member_code || '-'}`;
+    $('my-counter-hint').textContent = `ต้องการยืมหรือคืนหนังสือ กรุณาแจ้งรหัสสมาชิก ${user.member_code || ''} ที่เคาน์เตอร์บรรณารักษ์`;
+    switchTab('books');
+    await Promise.all([syncMemberDdcCounts(), loadMyLoans()]);
+  }
+}
+
+async function syncMemberDdcCounts() {
+  if (isAdmin()) return;
+  try {
+    const allBooks = await api('/api/books');
+    const counts = new Map();
+    for (const b of allBooks) {
+      counts.set(b.ddc_main, (counts.get(b.ddc_main) || 0) + 1);
+    }
+    const ddcCounts = state.ddc.map((c) => ({ code: c.code, name: c.name, count: counts.get(c.code) || 0 }));
+    updateDdcFilterCounts(allBooks.length, ddcCounts);
+    $('nav-count-books-text').textContent = String(allBooks.length);
+    $('nav-count-books').hidden = false;
+  } catch (_) {
+    // Books tab handles its own error toast
+  }
+}
+
+async function loadMyLoans() {
+  try {
+    const data = await api('/api/my/loans');
+    $('my-kpi-active').textContent = data.summary.active_loans;
+    $('my-kpi-overdue').textContent = data.summary.overdue_loans;
+    $('my-kpi-returned').textContent = data.summary.returned_loans;
+    $('my-kpi-fine').textContent = `ค่าปรับค้างประมาณการ ${data.summary.estimated_fine} บาท`;
+    $('my-kpi-overdue-card').classList.toggle('has-overdue', data.summary.overdue_loans > 0);
+
+    $('rail-my-active').textContent = data.summary.active_loans;
+    $('rail-my-overdue').textContent = data.summary.overdue_loans;
+    $('rail-my-returned').textContent = data.summary.returned_loans;
+    $('rail-my-overdue-row').classList.toggle('is-alert', data.summary.overdue_loans > 0);
+
+    const navBadge = $('nav-count-my-loans');
+    $('nav-count-my-loans-text').textContent = String(data.summary.active_loans);
+    navBadge.classList.toggle('is-stamp', data.summary.overdue_loans > 0);
+    navBadge.hidden = false;
+
+    const tbody = $('my-loans-tbody');
+    tbody.replaceChildren();
+    if (!data.loans.length) {
+      tbody.append(
+        makeEmptyRow(4, {
+          title: 'ยังไม่มีประวัติการยืมหนังสือ',
+          sub: 'เลือกดูหนังสือที่ว่างในแท็บ "คลังหนังสือดิวอี้" แล้วแจ้งรหัสสมาชิกที่เคาน์เตอร์บรรณารักษ์',
+          icon: 'book',
+          actionLabel: 'ไปดูคลังหนังสือดิวอี้',
+          onAction: () => switchTab('books'),
+        })
+      );
+      return;
+    }
+
+    for (const loan of data.loans) {
+      const statusCell = el('td', { 'data-label': 'สถานะ / ค่าปรับ' });
+      if (loan.returned_at) {
+        statusCell.append(makeBadge('returned', `คืนแล้ว ${loan.returned_at}`));
+        if (loan.fine_amount > 0) statusCell.append(el('span', { className: 'cell-sub mono', text: `ค่าปรับ ${loan.fine_amount} บาท` }));
+      } else if (loan.is_overdue) {
+        statusCell.append(makeBadge('overdue', `เกินกำหนด ${loan.overdue_days} วัน`));
+        statusCell.append(el('span', { className: 'cell-sub mono', text: `ค่าปรับประมาณ ${loan.estimated_fine} บาท` }));
+      } else {
+        statusCell.append(makeBadge('borrowed', 'กำลังยืม'));
+      }
+
+      tbody.append(
+        el(
+          'tr',
+          { className: loan.is_overdue ? 'row-overdue' : '' },
+          el(
+            'td',
+            { 'data-label': 'หนังสือ' },
+            el('strong', { text: loan.title }),
+            el('span', { className: 'cell-sub mono', text: `${loan.book_code} · ${loan.call_number}` })
+          ),
+          el('td', { 'data-label': 'วันที่ยืม', className: 'mono', text: loan.borrowed_at }),
+          el('td', { 'data-label': 'กำหนดคืน', className: 'mono', text: loan.due_date }),
+          statusCell
+        )
+      );
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  }
 }
 
 // --- Dashboard & Live Global Counts ---
@@ -591,66 +747,67 @@ async function loadBooks() {
     state.books = await api(`/api/books?${params}`);
     $('books-result-count').textContent = `แสดง ${state.books.length} รายการ`;
 
+    const admin = isAdmin();
     const tbody = $('books-tbody');
     tbody.replaceChildren();
     if (!state.books.length) {
       const ddcLabel = state.selectedDdc ? `ในหมวด ${state.selectedDdc}` : 'ในเงื่อนไขนี้';
       tbody.append(
-        makeEmptyRow(6, {
+        makeEmptyRow(admin ? 6 : 5, {
           title: `ไม่พบหนังสือ${ddcLabel}`,
-          sub: 'ลองเปลี่ยนคำค้นหา หรือเพิ่มทะเบียนหนังสือใหม่เข้าคลัง',
+          sub: admin ? 'ลองเปลี่ยนคำค้นหา หรือเพิ่มทะเบียนหนังสือใหม่เข้าคลัง' : 'ลองเปลี่ยนคำค้นหาหรือเลือกหมวดดิวอี้อื่น',
           icon: 'book',
-          actionLabel: state.selectedDdc ? `+ เพิ่มหนังสือในหมวด ${state.selectedDdc}` : '+ เพิ่มหนังสือใหม่',
-          onAction: () => openBookDialog(),
+          actionLabel: admin ? (state.selectedDdc ? `+ เพิ่มหนังสือในหมวด ${state.selectedDdc}` : '+ เพิ่มหนังสือใหม่') : '',
+          onAction: admin ? () => openBookDialog() : null,
         })
       );
       return;
     }
 
     for (const book of state.books) {
-      const actions = el('div', { className: 'action-group' });
-      if (book.status === 'available') {
-        actions.append(
-          el('button', {
-            type: 'button',
-            className: 'btn btn-primary btn-sm',
-            text: 'ยืม',
-            onClick: async () => {
-              switchTab('loans');
-              await loadLoansTab();
-              $('borrow-book').value = `${book.book_code} — ${book.title} (${book.call_number})`;
-              $('borrow-member').focus();
-            },
-          })
-        );
-      }
-      actions.append(
-        el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'แก้ไข', onClick: () => openBookDialog(book) }),
-        el('button', { type: 'button', className: 'btn btn-danger-outline btn-sm', text: 'ลบ', onClick: () => deleteBook(book) })
-      );
-
-      tbody.append(
+      const rowCells = [
+        el('td', { 'data-label': 'เลขเรียกหนังสือ' }, el('span', { className: 'code-chip', text: book.call_number })),
         el(
-          'tr',
-          {},
-          el('td', { 'data-label': 'เลขเรียกหนังสือ' }, el('span', { className: 'code-chip', text: book.call_number })),
-          el(
-            'td',
-            { 'data-label': 'หมวดดิวอี้' },
-            el('span', { className: 'ddc-code-badge', 'data-ddc': book.ddc_main, text: book.ddc_code }),
-            el('span', { className: 'cell-sub', text: `${book.ddc_main} ${shortDdcLabel(book.ddc_name)}` })
-          ),
-          el('td', { 'data-label': 'รหัสทะเบียน', className: 'code-chip', text: book.book_code }),
-          el(
-            'td',
-            { 'data-label': 'ชื่อหนังสือ / ผู้แต่ง' },
-            el('strong', { text: book.title }),
-            el('span', { className: 'cell-sub', text: [book.author, book.publisher, book.publish_year].filter(Boolean).join(' · ') || '-' })
-          ),
-          el('td', { 'data-label': 'สถานะ' }, makeBadge(book.status, STATUS_LABELS[book.status] || book.status)),
-          el('td', { 'data-label': 'จัดการ' }, actions)
-        )
-      );
+          'td',
+          { 'data-label': 'หมวดดิวอี้' },
+          el('span', { className: 'ddc-code-badge', 'data-ddc': book.ddc_main, text: book.ddc_code }),
+          el('span', { className: 'cell-sub', text: `${book.ddc_main} ${shortDdcLabel(book.ddc_name)}` })
+        ),
+        el('td', { 'data-label': 'รหัสทะเบียน', className: 'code-chip', text: book.book_code }),
+        el(
+          'td',
+          { 'data-label': 'ชื่อหนังสือ / ผู้แต่ง' },
+          el('strong', { text: book.title }),
+          el('span', { className: 'cell-sub', text: [book.author, book.publisher, book.publish_year].filter(Boolean).join(' · ') || '-' })
+        ),
+        el('td', { 'data-label': 'สถานะ' }, makeBadge(book.status, STATUS_LABELS[book.status] || book.status)),
+      ];
+
+      if (admin) {
+        const actions = el('div', { className: 'action-group' });
+        if (book.status === 'available') {
+          actions.append(
+            el('button', {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              text: 'ยืม',
+              onClick: async () => {
+                switchTab('loans');
+                await loadLoansTab();
+                $('borrow-book').value = `${book.book_code} — ${book.title} (${book.call_number})`;
+                $('borrow-member').focus();
+              },
+            })
+          );
+        }
+        actions.append(
+          el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'แก้ไข', onClick: () => openBookDialog(book) }),
+          el('button', { type: 'button', className: 'btn btn-danger-outline btn-sm', text: 'ลบ', onClick: () => deleteBook(book) })
+        );
+        rowCells.push(el('td', { 'data-label': 'จัดการ' }, actions));
+      }
+
+      tbody.append(el('tr', {}, ...rowCells));
     }
   } catch (err) {
     showToast(err.message, true);
@@ -714,7 +871,12 @@ async function loadMembers() {
           'tr',
           {},
           el('td', { 'data-label': 'รหัสสมาชิก' }, el('span', { className: 'code-chip', text: m.member_code })),
-          el('td', { 'data-label': 'ชื่อ-สกุล', text: m.name }),
+          el(
+            'td',
+            { 'data-label': 'ชื่อ-สกุล' },
+            el('strong', { text: m.name }),
+            m.account_username ? el('span', { className: 'cell-sub mono', text: `บัญชี @${m.account_username}` }) : null
+          ),
           el('td', { 'data-label': 'ชั้นเรียน / แผนก', text: m.department || '-' }),
           el('td', { 'data-label': 'เบอร์ติดต่อ', className: 'mono', text: m.phone || '-' }),
           el('td', { 'data-label': 'กำลังยืม / รวม', className: 'mono', text: `${m.active_loans} / ${m.total_loans} รายการ` }),
@@ -801,18 +963,136 @@ function setupEvents() {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   }
 
-  document.querySelector('[role="tablist"]').addEventListener('keydown', (e) => {
-    const idx = tabs.indexOf(document.activeElement);
+  document.querySelector('.rail-nav [role="tablist"]').addEventListener('keydown', (e) => {
+    const visibleTabs = tabs.filter((t) => !t.hidden);
+    const idx = visibleTabs.indexOf(document.activeElement);
     if (idx === -1) return;
     let nextIdx = -1;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % tabs.length;
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % visibleTabs.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + visibleTabs.length) % visibleTabs.length;
     else if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = tabs.length - 1;
+    else if (e.key === 'End') nextIdx = visibleTabs.length - 1;
     if (nextIdx === -1) return;
     e.preventDefault();
-    tabs[nextIdx].focus();
-    switchTab(tabs[nextIdx].dataset.tab);
+    visibleTabs[nextIdx].focus();
+    switchTab(visibleTabs[nextIdx].dataset.tab);
+  });
+
+  // Auth screen tabs, show/hide password toggles, login, register, logout, change password
+  for (const btn of document.querySelectorAll('.auth-tab')) {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.authMode;
+      for (const b of document.querySelectorAll('.auth-tab')) {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-selected', String(active));
+      }
+      $('login-form').hidden = mode !== 'login';
+      $('register-form').hidden = mode !== 'register';
+      $('login-error').hidden = true;
+      $('register-error').hidden = true;
+    });
+  }
+
+  for (const btn of document.querySelectorAll('[data-toggle-password]')) {
+    btn.addEventListener('click', () => {
+      const input = $(btn.dataset.togglePassword);
+      if (!input) return;
+      const showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      btn.setAttribute('aria-pressed', String(!showing));
+      btn.setAttribute('aria-label', showing ? 'แสดงรหัสผ่าน' : 'ซ่อนรหัสผ่าน');
+      btn.textContent = showing ? 'แสดง' : 'ซ่อน';
+    });
+  }
+
+  $('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    const errBox = $('login-error');
+    submitBtn.disabled = true;
+    errBox.hidden = true;
+    try {
+      const res = await api('/api/auth/login', {
+        method: 'POST',
+        body: {
+          username: $('login-username').value.trim(),
+          password: $('login-password').value,
+        },
+      });
+      showToast(`ยินดีต้อนรับ ${res.user.name}`);
+      await applyAuthView(res.user);
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.hidden = false;
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  $('register-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    const errBox = $('register-error');
+    submitBtn.disabled = true;
+    errBox.hidden = true;
+    try {
+      const res = await api('/api/auth/register', {
+        method: 'POST',
+        body: {
+          name: $('reg-name').value.trim(),
+          department: $('reg-department').value.trim(),
+          phone: $('reg-phone').value.trim(),
+          username: $('reg-username').value.trim(),
+          password: $('reg-password').value,
+        },
+      });
+      showToast(`สมัครสมาชิกเรียบร้อย รหัสสมาชิกของคุณคือ ${res.user.member_code}`);
+      await applyAuthView(res.user);
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.hidden = false;
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  $('btn-logout').addEventListener('click', async () => {
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+    } catch (_) {
+      // Clear client state regardless
+    }
+    showToast('ออกจากระบบเรียบร้อยแล้ว');
+    await applyAuthView(null);
+  });
+
+  $('btn-change-password').addEventListener('click', () => {
+    $('password-form').reset();
+    setDialogError('password', '');
+    $('password-dialog').showModal();
+  });
+
+  $('password-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
+    setDialogError('password', '');
+    try {
+      await api('/api/auth/change-password', {
+        method: 'POST',
+        body: {
+          current_password: $('pw-current').value,
+          new_password: $('pw-new').value,
+        },
+      });
+      $('password-dialog').close();
+      showToast('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว');
+    } catch (err) {
+      setDialogError('password', err.message);
+    } finally {
+      submitBtn.disabled = false;
+    }
   });
 
   for (const btn of document.querySelectorAll('[data-close-dialog]')) {
@@ -876,9 +1156,13 @@ function setupEvents() {
         headers: { 'Content-Type': 'application/octet-stream' },
         body: buf,
       });
-      await loadDashboard();
-      $('borrow-due-date').value = addLocalDays(todayLocalIso(), state.settings.loan_days);
       showToast(res.message || 'กู้คืนฐานข้อมูลสำเร็จ');
+      if (res.require_relogin) {
+        await applyAuthView(null);
+      } else {
+        await loadDashboard();
+        $('borrow-due-date').value = addLocalDays(todayLocalIso(), state.settings.loan_days);
+      }
     } catch (err) {
       showToast(err.message, true);
     }
@@ -998,7 +1282,7 @@ function setupEvents() {
   $('btn-quick-add-book').addEventListener('click', () => openBookDialog());
 
   document.addEventListener('keydown', (e) => {
-    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (!state.user || e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.querySelector('dialog[open]')) return;
     e.preventDefault();
@@ -1096,9 +1380,9 @@ function setupEvents() {
 }
 
 function setupThemeToggle() {
-  const btn = $('theme-toggle');
+  const buttons = document.querySelectorAll('[data-theme-toggle]');
   const meta = document.querySelector('meta[name="color-scheme"]');
-  if (!btn || !meta) return;
+  if (!buttons.length || !meta) return;
 
   const darkMql = window.matchMedia('(prefers-color-scheme: dark)');
 
@@ -1115,19 +1399,21 @@ function setupThemeToggle() {
     meta.content = val === 'light' || val === 'dark' ? val : 'light dark';
   }
 
-  btn.addEventListener('click', () => {
-    const systemScheme = darkMql.matches ? 'dark' : 'light';
-    const current = meta.content === 'dark' || meta.content === 'light' ? meta.content : systemScheme;
-    const target = current === 'dark' ? 'light' : 'dark';
+  for (const btn of buttons) {
+    btn.addEventListener('click', () => {
+      const systemScheme = darkMql.matches ? 'dark' : 'light';
+      const current = meta.content === 'dark' || meta.content === 'light' ? meta.content : systemScheme;
+      const target = current === 'dark' ? 'light' : 'dark';
 
-    if (target === systemScheme) {
-      try { localStorage.removeItem('color-scheme'); } catch (_) {}
-      applyMeta(null);
-    } else {
-      try { localStorage.setItem('color-scheme', target); } catch (_) {}
-      applyMeta(target);
-    }
-  });
+      if (target === systemScheme) {
+        try { localStorage.removeItem('color-scheme'); } catch (_) {}
+        applyMeta(null);
+      } else {
+        try { localStorage.setItem('color-scheme', target); } catch (_) {}
+        applyMeta(target);
+      }
+    });
+  }
 
   window.addEventListener('storage', (e) => {
     if (e.key === 'color-scheme') {
@@ -1139,10 +1425,11 @@ function setupThemeToggle() {
 async function init() {
   setupThemeToggle();
   try {
-    state.ddc = await api('/api/ddc');
+    const [ddc, me] = await Promise.all([api('/api/ddc'), api('/api/auth/me')]);
+    state.ddc = ddc;
     buildDdcControls();
     setupEvents();
-    await loadDashboard();
+    await applyAuthView(me.user);
   } catch (err) {
     showToast(`ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้: ${err.message}`, true);
   }

@@ -4,14 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <script>
-    try {
-      var s = localStorage.getItem('color-scheme');
-      if (s === 'light' || s === 'dark') {
-        document.querySelector('meta[name="color-scheme"]').content = s;
-      }
-    } catch (_) {}
-  </script>
+  <script src="/theme-init.js"></script>
   <title>ระบบยืม-คืนหนังสือห้องสมุด (ดิวอี้ DDC)</title>
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -20,7 +13,94 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <div class="app-shell">
+  <!-- AUTH SCREEN (Login / Member Registration) -->
+  <section id="auth-screen" class="auth-screen" aria-labelledby="auth-heading">
+    <div class="auth-topbar">
+      <button type="button" class="theme-toggle auth-theme-btn" data-theme-toggle>
+        <span class="theme-opt theme-opt-to-dark">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+          <span>โหมดกลางคืน</span>
+        </span>
+        <span class="theme-opt theme-opt-to-light">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+          <span>โหมดสว่าง</span>
+        </span>
+      </button>
+    </div>
+
+    <div class="auth-card">
+      <div class="brand-stamp auth-brand">
+        <div class="stamp-seal" aria-hidden="true">
+          <span class="stamp-abbr">DDC</span>
+          <span class="stamp-range">000–900</span>
+        </div>
+        <div class="brand-text">
+          <h1 id="auth-heading" class="brand-title">ระบบห้องสมุดดิวอี้</h1>
+          <p class="brand-sub">เข้าสู่ระบบสำหรับแอดมิน (บรรณารักษ์) หรือสมัครสมาชิกเพื่อสืบค้นและตรวจรายการยืม</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs" role="tablist" aria-label="เลือกการเข้าสู่ระบบหรือสมัครสมาชิก">
+        <button type="button" class="auth-tab is-active" role="tab" id="auth-tab-login" aria-selected="true" aria-controls="login-form" data-auth-mode="login">เข้าสู่ระบบ</button>
+        <button type="button" class="auth-tab" role="tab" id="auth-tab-register" aria-selected="false" aria-controls="register-form" data-auth-mode="register">สมัครสมาชิก</button>
+      </div>
+
+      <form id="login-form" class="modal-form" method="post" aria-labelledby="auth-tab-login">
+        <div class="field">
+          <label for="login-username">ชื่อผู้ใช้ <span aria-hidden="true">*</span></label>
+          <input type="text" id="login-username" name="username" required autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" placeholder="เช่น admin หรือชื่อผู้ใช้ที่สมัครไว้">
+        </div>
+        <div class="field">
+          <label for="login-password">รหัสผ่าน <span aria-hidden="true">*</span></label>
+          <div class="password-wrap">
+            <input type="password" id="login-password" name="password" required autocomplete="current-password" enterkeyhint="done">
+            <button type="button" class="btn-pw-toggle" data-toggle-password="login-password" aria-pressed="false" aria-label="แสดงรหัสผ่าน">แสดง</button>
+          </div>
+        </div>
+        <p id="login-error" class="dialog-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary btn-full">เข้าสู่ระบบ</button>
+
+        <div class="auth-note">
+          <strong>บัญชีแอดมินเริ่มต้น:</strong> ชื่อผู้ใช้ <code class="mono">admin</code> · รหัสผ่าน <code class="mono">admin1234</code>
+          <span class="cell-sub">ลองสมัครสมาชิกในแท็บ "สมัครสมาชิก" เพื่อดูความต่างระหว่างสิทธิ์แอดมินกับผู้ใช้ทั่วไปได้ทันที</span>
+        </div>
+      </form>
+
+      <form id="register-form" class="modal-form" method="post" aria-labelledby="auth-tab-register" hidden>
+        <div class="field">
+          <label for="reg-name">ชื่อ-สกุล <span aria-hidden="true">*</span></label>
+          <input type="text" id="reg-name" name="name" required maxlength="200" autocomplete="name" enterkeyhint="next" placeholder="เช่น นภัสสร อ่านเก่ง">
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="reg-department">ชั้นเรียน / แผนก</label>
+            <input type="text" id="reg-department" name="department" maxlength="120" enterkeyhint="next" placeholder="เช่น ม.5/1">
+          </div>
+          <div class="field">
+            <label for="reg-phone">เบอร์ติดต่อ</label>
+            <input type="tel" id="reg-phone" name="phone" maxlength="40" autocomplete="tel" enterkeyhint="next">
+          </div>
+        </div>
+        <div class="field">
+          <label for="reg-username">ชื่อผู้ใช้ <span aria-hidden="true">*</span></label>
+          <input type="text" id="reg-username" name="username" required pattern="[a-zA-Z0-9._-]{3,40}" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" aria-describedby="reg-user-help" placeholder="ภาษาอังกฤษ/ตัวเลข 3–40 ตัว">
+          <span id="reg-user-help" class="hint">ใช้ a-z, 0-9, จุด, ขีดกลาง หรือขีดล่าง</span>
+        </div>
+        <div class="field">
+          <label for="reg-password">รหัสผ่าน <span aria-hidden="true">*</span></label>
+          <div class="password-wrap">
+            <input type="password" id="reg-password" name="password" required minlength="8" maxlength="128" autocomplete="new-password" enterkeyhint="done" aria-describedby="reg-pass-help">
+            <button type="button" class="btn-pw-toggle" data-toggle-password="reg-password" aria-pressed="false" aria-label="แสดงรหัสผ่าน">แสดง</button>
+          </div>
+          <span id="reg-pass-help" class="hint">อย่างน้อย 8 ตัวอักษร (รองรับการวางและตัวจัดการรหัสผ่าน)</span>
+        </div>
+        <p id="register-error" class="dialog-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary btn-full">สมัครสมาชิกและเข้าสู่ระบบ</button>
+      </form>
+    </div>
+  </section>
+
+  <div id="app-shell" class="app-shell" hidden>
     <header class="rail">
       <div class="rail-top">
         <div class="brand-stamp">
@@ -30,11 +110,11 @@
           </div>
           <div class="brand-text">
             <h1 class="brand-title">ระบบห้องสมุดดิวอี้</h1>
-            <p class="brand-sub">ทะเบียนยืม–คืน และจัดหมวดหมู่</p>
+            <p class="brand-sub" id="rail-role-subtitle">ทะเบียนยืม–คืน และจัดหมวดหมู่</p>
           </div>
         </div>
 
-        <button type="button" id="theme-toggle" class="theme-toggle">
+        <button type="button" id="theme-toggle" class="theme-toggle" data-theme-toggle>
           <span class="theme-opt theme-opt-to-dark">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
             <span>โหมดกลางคืน</span>
@@ -46,9 +126,22 @@
         </button>
       </div>
 
+      <div class="rail-user" id="rail-user-card">
+        <div class="rail-user-head">
+          <span class="role-badge" id="user-role-badge">สมาชิก</span>
+          <span class="mono hint" id="user-code-label"></span>
+        </div>
+        <strong class="rail-user-name" id="user-display-name">-</strong>
+        <span class="cell-sub mono" id="user-username-label">@user</span>
+        <div class="rail-user-actions">
+          <button type="button" class="btn btn-outline btn-xs" id="btn-change-password">รหัสผ่าน</button>
+          <button type="button" class="btn btn-danger-outline btn-xs" id="btn-logout">ออกจากระบบ</button>
+        </div>
+      </div>
+
       <nav class="rail-nav" aria-label="เมนูหลัก">
         <div class="tabs" role="tablist" aria-label="หมวดงานห้องสมุด">
-          <button type="button" class="tab is-active" role="tab" id="tab-btn-dashboard" aria-selected="true" tabindex="0" data-tab="dashboard">
+          <button type="button" class="tab is-active" role="tab" id="tab-btn-dashboard" aria-selected="true" tabindex="0" data-tab="dashboard" data-role="admin">
             <span class="tab-main">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
               <span class="tab-label">ภาพรวม</span>
@@ -57,7 +150,7 @@
               <span class="tab-count-text" id="nav-count-overdue-text"></span>
             </span>
           </button>
-          <button type="button" class="tab" role="tab" id="tab-btn-loans" aria-selected="false" tabindex="-1" data-tab="loans">
+          <button type="button" class="tab" role="tab" id="tab-btn-loans" aria-selected="false" tabindex="-1" data-tab="loans" data-role="admin">
             <span class="tab-main">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 16V4m0 0-3 3m3-3 3 3M17 8v12m0 0-3-3m3 3 3-3"/></svg>
               <span class="tab-label">ยืม-คืน</span>
@@ -67,7 +160,7 @@
               <span class="tab-count-text" id="nav-count-loans-text">0</span>
             </span>
           </button>
-          <button type="button" class="tab" role="tab" id="tab-btn-books" aria-selected="false" tabindex="-1" data-tab="books">
+          <button type="button" class="tab" role="tab" id="tab-btn-books" aria-selected="false" tabindex="-1" data-tab="books" data-role="both">
             <span class="tab-main">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
               <span class="tab-label">คลังหนังสือดิวอี้</span>
@@ -77,7 +170,16 @@
               <span class="tab-count-text" id="nav-count-books-text">0</span>
             </span>
           </button>
-          <button type="button" class="tab" role="tab" id="tab-btn-members" aria-selected="false" tabindex="-1" data-tab="members">
+          <button type="button" class="tab" role="tab" id="tab-btn-my-loans" aria-selected="false" tabindex="-1" data-tab="my-loans" data-role="member" hidden>
+            <span class="tab-main">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              <span class="tab-label">การยืมของฉัน</span>
+            </span>
+            <span class="tab-count" id="nav-count-my-loans" hidden>
+              <span class="tab-count-text" id="nav-count-my-loans-text">0</span>
+            </span>
+          </button>
+          <button type="button" class="tab" role="tab" id="tab-btn-members" aria-selected="false" tabindex="-1" data-tab="members" data-role="admin">
             <span class="tab-main">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
               <span class="tab-label">สมาชิก</span>
@@ -90,7 +192,7 @@
         </div>
       </nav>
 
-      <aside class="rail-summary" aria-labelledby="rail-summary-head">
+      <aside class="rail-summary" id="rail-summary-admin" aria-labelledby="rail-summary-head" data-admin-only>
         <div class="rail-summary-head" id="rail-summary-head">สถานะทะเบียน</div>
         <dl class="rail-stats">
           <div class="rail-stat">
@@ -112,6 +214,25 @@
         </dl>
         <p class="rail-policy mono" id="rail-policy-note">ยืม 7 วัน · ปรับ 5 บ./วัน</p>
       </aside>
+
+      <aside class="rail-summary" id="rail-summary-member" aria-labelledby="rail-member-head" data-member-only hidden>
+        <div class="rail-summary-head" id="rail-member-head">สรุปบัญชีของฉัน</div>
+        <dl class="rail-stats">
+          <div class="rail-stat">
+            <dt>กำลังยืม</dt>
+            <dd class="mono" id="rail-my-active">0</dd>
+          </div>
+          <div class="rail-stat" id="rail-my-overdue-row">
+            <dt>เกินกำหนด</dt>
+            <dd class="mono" id="rail-my-overdue">0</dd>
+          </div>
+          <div class="rail-stat">
+            <dt>คืนแล้ว</dt>
+            <dd class="mono" id="rail-my-returned">0</dd>
+          </div>
+        </dl>
+        <p class="rail-policy">โหมดสมาชิก (ดูสถานะหนังสือและประวัติยืมของตนเอง)</p>
+      </aside>
     </header>
 
     <main id="main-content" class="canvas" tabindex="-1">
@@ -125,7 +246,7 @@
               <kbd class="kbd-hint" aria-hidden="true">/</kbd>
             </form>
           </search>
-          <div class="command-actions">
+          <div class="command-actions" data-admin-only>
             <button type="button" class="btn btn-outline btn-sm" id="btn-quick-borrow">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 16V4m0 0-3 3m3-3 3 3M17 8v12m0 0-3-3m3 3 3-3"/></svg>
               <span>ยืมหนังสือด่วน</span>
@@ -340,9 +461,9 @@
           <div class="panel-head">
             <div>
               <h2>คลังหนังสือจัดเก็บแบบดิวอี้ (DDC)</h2>
-              <p class="panel-sub">ค้นหา กรองตามหมวดหมู่ 000–900 และจัดการทะเบียนหนังสือ</p>
+              <p class="panel-sub" id="books-panel-sub">ค้นหา กรองตามหมวดหมู่ 000–900 และจัดการทะเบียนหนังสือ</p>
             </div>
-            <button type="button" class="btn btn-primary" id="btn-add-book">+ เพิ่มหนังสือใหม่</button>
+            <button type="button" class="btn btn-primary" id="btn-add-book" data-admin-only>+ เพิ่มหนังสือใหม่</button>
           </div>
 
           <section class="card">
@@ -381,7 +502,7 @@
                     <th scope="col">รหัสทะเบียน</th>
                     <th scope="col">ชื่อหนังสือ / ผู้แต่ง</th>
                     <th scope="col">สถานะ</th>
-                    <th scope="col">จัดการ</th>
+                    <th scope="col" id="books-actions-th" data-admin-only>จัดการ</th>
                   </tr>
                 </thead>
                 <tbody id="books-tbody"></tbody>
@@ -424,6 +545,57 @@
                   </tr>
                 </thead>
                 <tbody id="members-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- TAB 5: MY LOANS (Member Read-Only View) -->
+        <section id="panel-my-loans" class="panel" role="tabpanel" aria-labelledby="tab-btn-my-loans" hidden>
+          <div class="panel-head">
+            <div>
+              <h2>การยืมหนังสือของฉัน</h2>
+              <p class="panel-sub">ตรวจสอบรายการที่กำลังยืม วันกำหนดคืน และประวัติย้อนหลัง</p>
+            </div>
+            <span class="policy-tag mono" id="my-member-code-tag"></span>
+          </div>
+
+          <div class="kpi-grid kpi-grid-3">
+            <article class="kpi-card kpi-warn">
+              <span class="kpi-label">กำลังยืมอยู่</span>
+              <div class="kpi-row"><strong class="kpi-value mono" id="my-kpi-active">0</strong><span class="kpi-unit">เล่ม</span></div>
+            </article>
+            <article class="kpi-card kpi-danger" id="my-kpi-overdue-card">
+              <span class="kpi-label">เกินกำหนดคืน</span>
+              <div class="kpi-row"><strong class="kpi-value mono" id="my-kpi-overdue">0</strong><span class="kpi-unit">เล่ม</span></div>
+              <span class="kpi-foot" id="my-kpi-fine">ค่าปรับค้าง 0 บาท</span>
+            </article>
+            <article class="kpi-card kpi-ok">
+              <span class="kpi-label">คืนเรียบร้อยแล้ว</span>
+              <div class="kpi-row"><strong class="kpi-value mono" id="my-kpi-returned">0</strong><span class="kpi-unit">ครั้ง</span></div>
+            </article>
+          </div>
+
+          <div class="counter-notice">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span id="my-counter-hint">ต้องการยืมหรือคืนหนังสือ กรุณาแจ้งรหัสสมาชิกของท่านที่เคาน์เตอร์บรรณารักษ์</span>
+          </div>
+
+          <section class="card">
+            <div class="card-head">
+              <h3 id="my-loans-table-title">รายการยืม–คืนของฉัน</h3>
+            </div>
+            <div tabindex="0" role="region" aria-labelledby="my-loans-table-title" class="table-wrapper">
+              <table class="data-table" id="my-loans-table">
+                <thead>
+                  <tr>
+                    <th scope="col">หนังสือ (เลขเรียก)</th>
+                    <th scope="col">วันที่ยืม</th>
+                    <th scope="col">กำหนดคืน</th>
+                    <th scope="col">สถานะ / ค่าปรับ</th>
+                  </tr>
+                </thead>
+                <tbody id="my-loans-tbody"></tbody>
               </table>
             </div>
           </section>
@@ -595,6 +767,32 @@
     <div class="modal-actions">
       <button type="button" class="btn btn-primary" autofocus data-close-dialog="history-dialog">ปิด</button>
     </div>
+  </dialog>
+
+  <!-- DIALOG: CHANGE PASSWORD -->
+  <dialog id="password-dialog" class="modal" aria-labelledby="password-dialog-title">
+    <h1 id="password-dialog-title" class="modal-title">เปลี่ยนรหัสผ่าน</h1>
+    <form id="password-form" class="modal-form" method="post">
+      <div class="field">
+        <label for="pw-current">รหัสผ่านปัจจุบัน <span aria-hidden="true">*</span></label>
+        <div class="password-wrap">
+          <input type="password" id="pw-current" name="current_password" required autofocus autocomplete="current-password">
+          <button type="button" class="btn-pw-toggle" data-toggle-password="pw-current" aria-pressed="false" aria-label="แสดงรหัสผ่าน">แสดง</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="pw-new">รหัสผ่านใหม่ (อย่างน้อย 8 ตัวอักษร) <span aria-hidden="true">*</span></label>
+        <div class="password-wrap">
+          <input type="password" id="pw-new" name="new_password" required minlength="8" maxlength="128" autocomplete="new-password">
+          <button type="button" class="btn-pw-toggle" data-toggle-password="pw-new" aria-pressed="false" aria-label="แสดงรหัสผ่าน">แสดง</button>
+        </div>
+      </div>
+      <p id="password-dialog-error" class="dialog-error" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close-dialog="password-dialog">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary">บันทึกรหัสผ่านใหม่</button>
+      </div>
+    </form>
   </dialog>
 
   <script src="/app.js"></script>

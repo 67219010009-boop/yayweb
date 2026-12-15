@@ -5,10 +5,12 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY server.js db.js ddc.js seed.js ./
+COPY server.js db.js ddc.js auth.js seed.js ./
 COPY public ./public
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data && chown -R node:node /app
+
+USER node
 
 ENV HOST=0.0.0.0
 ENV PORT=3000

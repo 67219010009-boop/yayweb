@@ -177,6 +177,204 @@ body {
   outline-offset: 2px;
 }
 
+/* Auth Screen (Login & Member Registration) */
+.auth-screen {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  padding: 1.25rem;
+}
+
+.auth-screen[hidden],
+.app-shell[hidden] {
+  display: none;
+}
+
+.auth-topbar {
+  display: flex;
+  justify-content: flex-end;
+  max-width: 1060px;
+  width: 100%;
+  margin-inline: auto;
+}
+
+.auth-theme-btn {
+  width: auto;
+  padding-inline: 0.9rem;
+}
+
+.auth-card {
+  align-self: center;
+  justify-self: center;
+  width: min(460px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-block-start: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 1.5rem;
+  box-shadow: inset 0 1px 0 var(--highlight), var(--shadow-lift);
+  display: grid;
+  gap: 1.1rem;
+}
+
+.auth-brand {
+  box-shadow: none;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35rem;
+  padding: 0.25rem;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.auth-tab {
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  min-height: 40px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.auth-tab.is-active {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--ink);
+  box-shadow: var(--shadow-card);
+}
+
+.password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-wrap input {
+  padding-inline-end: 4.5rem;
+}
+
+.btn-pw-toggle {
+  position: absolute;
+  inset-inline-end: 0.35rem;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0.3rem 0.6rem;
+  min-height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-alt);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.btn-pw-toggle:hover {
+  border-color: var(--accent);
+}
+
+.btn-full {
+  width: 100%;
+}
+
+.btn-xs {
+  min-height: 32px;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.78rem;
+}
+
+.auth-note {
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.auth-note code {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* Rail User Identity Card */
+.rail-user {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.7rem 0.75rem;
+  display: grid;
+  gap: 0.25rem;
+  box-shadow: inset 0 1px 0 var(--highlight);
+}
+
+.rail-user-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+
+.role-badge {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.12rem 0.48rem;
+  border-radius: 4px;
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+}
+
+.role-badge.is-admin {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.rail-user-name {
+  font-size: 0.9rem;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-user-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35rem;
+  margin-block-start: 0.35rem;
+}
+
+.kpi-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 720px) {
+  .kpi-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.counter-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.75rem 0.95rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--accent);
+  font-size: 0.88rem;
+  color: var(--ink);
+}
+
 /* App Shell: 236px Left Rail + Centered Canvas */
 .app-shell {
   display: grid;
