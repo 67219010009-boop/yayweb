@@ -179,8 +179,12 @@ function applyDashboardData(data) {
 
   const list = $('ddc-overview-list');
   list.replaceChildren();
+  const maxDdcCount = Math.max(1, ...state.ddcCounts.map((c) => c.count || 0));
   for (const item of state.ddcCounts) {
     const shortName = shortDdcLabel(item.name);
+    const fillPct = item.count > 0 ? Math.max(12, Math.round((item.count / maxDdcCount) * 100)) : 0;
+    const meterFill = el('span', { className: 'spine-meter-fill' });
+    meterFill.style.setProperty('--fill', `${fillPct}%`);
     const btn = el(
       'button',
       {
@@ -203,7 +207,12 @@ function applyDashboardData(data) {
         el('span', { className: 'spine-avail', text: `ว่าง ${item.available_count}` })
       ),
       el('span', { className: 'spine-title', text: shortName }),
-      el('span', { className: 'spine-meta', text: `${item.count} เล่ม` })
+      el(
+        'div',
+        { className: 'spine-foot' },
+        el('span', { className: 'spine-meta', text: `${item.count} เล่ม` }),
+        el('span', { className: 'spine-meter', 'aria-hidden': 'true' }, meterFill)
+      )
     );
     list.append(btn);
   }
@@ -956,7 +965,49 @@ function setupEvents() {
   });
 }
 
+function setupThemeToggle() {
+  const btn = $('theme-toggle');
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (!btn || !meta) return;
+
+  const darkMql = window.matchMedia('(prefers-color-scheme: dark)');
+
+  function getStored() {
+    try {
+      const val = localStorage.getItem('color-scheme');
+      return val === 'light' || val === 'dark' ? val : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function applyMeta(val) {
+    meta.content = val === 'light' || val === 'dark' ? val : 'light dark';
+  }
+
+  btn.addEventListener('click', () => {
+    const systemScheme = darkMql.matches ? 'dark' : 'light';
+    const current = meta.content === 'dark' || meta.content === 'light' ? meta.content : systemScheme;
+    const target = current === 'dark' ? 'light' : 'dark';
+
+    if (target === systemScheme) {
+      try { localStorage.removeItem('color-scheme'); } catch (_) {}
+      applyMeta(null);
+    } else {
+      try { localStorage.setItem('color-scheme', target); } catch (_) {}
+      applyMeta(target);
+    }
+  });
+
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'color-scheme') {
+      applyMeta(getStored());
+    }
+  });
+}
+
 async function init() {
+  setupThemeToggle();
   try {
     state.ddc = await api('/api/ddc');
     buildDdcControls();

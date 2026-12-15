@@ -3,6 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      var s = localStorage.getItem('color-scheme');
+      if (s === 'light' || s === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').content = s;
+      }
+    } catch (_) {}
+  </script>
   <title>ระบบยืม-คืนหนังสือห้องสมุด (ดิวอี้ DDC)</title>
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -13,42 +22,66 @@
 
   <div class="app-shell">
     <header class="rail">
-      <div class="brand-stamp">
-        <div class="stamp-seal" aria-hidden="true">
-          <span class="stamp-abbr">DDC</span>
-          <span class="stamp-range">000–900</span>
+      <div class="rail-top">
+        <div class="brand-stamp">
+          <div class="stamp-seal" aria-hidden="true">
+            <span class="stamp-abbr">DDC</span>
+            <span class="stamp-range">000–900</span>
+          </div>
+          <div class="brand-text">
+            <h1 class="brand-title">ระบบห้องสมุดดิวอี้</h1>
+            <p class="brand-sub">ทะเบียนยืม–คืน และจัดหมวดหมู่</p>
+          </div>
         </div>
-        <div class="brand-text">
-          <h1 class="brand-title">ระบบห้องสมุดดิวอี้</h1>
-          <p class="brand-sub">ทะเบียนยืม–คืน และจัดหมวดหมู่</p>
-        </div>
+
+        <button type="button" id="theme-toggle" class="theme-toggle">
+          <span class="theme-opt theme-opt-to-dark">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+            <span>โหมดกลางคืน</span>
+          </span>
+          <span class="theme-opt theme-opt-to-light">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+            <span>โหมดสว่าง</span>
+          </span>
+        </button>
       </div>
 
       <nav class="rail-nav" aria-label="เมนูหลัก">
         <div class="tabs" role="tablist" aria-label="หมวดงานห้องสมุด">
           <button type="button" class="tab is-active" role="tab" id="tab-btn-dashboard" aria-selected="true" tabindex="0" data-tab="dashboard">
-            <span class="tab-label">ภาพรวม</span>
+            <span class="tab-main">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+              <span class="tab-label">ภาพรวม</span>
+            </span>
             <span class="tab-count is-stamp" id="nav-count-overdue" hidden>
-              <span class="visually-hidden">เกินกำหนด </span>
               <span class="tab-count-text" id="nav-count-overdue-text"></span>
             </span>
           </button>
           <button type="button" class="tab" role="tab" id="tab-btn-loans" aria-selected="false" tabindex="-1" data-tab="loans">
-            <span class="tab-label">ยืม-คืน</span>
+            <span class="tab-main">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 16V4m0 0-3 3m3-3 3 3M17 8v12m0 0-3-3m3 3 3-3"/></svg>
+              <span class="tab-label">ยืม-คืน</span>
+            </span>
             <span class="tab-count" id="nav-count-loans" hidden>
               <span class="visually-hidden">กำลังยืม </span>
               <span class="tab-count-text" id="nav-count-loans-text">0</span>
             </span>
           </button>
           <button type="button" class="tab" role="tab" id="tab-btn-books" aria-selected="false" tabindex="-1" data-tab="books">
-            <span class="tab-label">คลังหนังสือดิวอี้</span>
+            <span class="tab-main">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              <span class="tab-label">คลังหนังสือดิวอี้</span>
+            </span>
             <span class="tab-count" id="nav-count-books" hidden>
               <span class="visually-hidden">ทั้งหมด </span>
               <span class="tab-count-text" id="nav-count-books-text">0</span>
             </span>
           </button>
           <button type="button" class="tab" role="tab" id="tab-btn-members" aria-selected="false" tabindex="-1" data-tab="members">
-            <span class="tab-label">สมาชิก</span>
+            <span class="tab-main">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <span class="tab-label">สมาชิก</span>
+            </span>
             <span class="tab-count" id="nav-count-members" hidden>
               <span class="visually-hidden">ทั้งหมด </span>
               <span class="tab-count-text" id="nav-count-members-text">0</span>
@@ -57,8 +90,8 @@
         </div>
       </nav>
 
-      <div class="rail-summary" aria-label="สรุปสถานะทะเบียน">
-        <div class="rail-summary-head">สถานะทะเบียน</div>
+      <aside class="rail-summary" aria-labelledby="rail-summary-head">
+        <div class="rail-summary-head" id="rail-summary-head">สถานะทะเบียน</div>
         <dl class="rail-stats">
           <div class="rail-stat">
             <dt>พร้อมยืม</dt>
@@ -78,7 +111,7 @@
           </div>
         </dl>
         <p class="rail-policy mono" id="rail-policy-note">ยืม 7 วัน · ปรับ 5 บ./วัน</p>
-      </div>
+      </aside>
     </header>
 
     <main id="main-content" class="canvas" tabindex="-1">
@@ -96,19 +129,19 @@
           <div class="kpi-grid">
             <article class="kpi-card">
               <span class="kpi-label">หนังสือทั้งหมด</span>
-              <strong class="kpi-value mono" id="kpi-total-books">0</strong>
+              <div class="kpi-row"><strong class="kpi-value mono" id="kpi-total-books">0</strong><span class="kpi-unit">เล่ม</span></div>
             </article>
             <article class="kpi-card kpi-ok">
               <span class="kpi-label">พร้อมให้ยืม</span>
-              <strong class="kpi-value mono" id="kpi-available-books">0</strong>
+              <div class="kpi-row"><strong class="kpi-value mono" id="kpi-available-books">0</strong><span class="kpi-unit">เล่ม</span></div>
             </article>
             <article class="kpi-card kpi-warn">
               <span class="kpi-label">กำลังถูกยืม</span>
-              <strong class="kpi-value mono" id="kpi-borrowed-books">0</strong>
+              <div class="kpi-row"><strong class="kpi-value mono" id="kpi-borrowed-books">0</strong><span class="kpi-unit">เล่ม</span></div>
             </article>
             <article class="kpi-card kpi-danger" id="kpi-card-overdue">
               <span class="kpi-label">เกินกำหนดคืน</span>
-              <strong class="kpi-value mono" id="kpi-overdue-loans">0</strong>
+              <div class="kpi-row"><strong class="kpi-value mono" id="kpi-overdue-loans">0</strong><span class="kpi-unit">รายการ</span></div>
             </article>
           </div>
 
@@ -161,8 +194,14 @@
                 <h3>สำรองและกู้คืนฐานข้อมูล (.db)</h3>
                 <p class="hint">ข้อมูลทั้งหมดเก็บอยู่ในไฟล์ <code>data/library.db</code> ไฟล์เดียว สามารถดาวน์โหลดเก็บไว้หรืออัปโหลดกู้คืนได้ทันที</p>
                 <div class="backup-actions">
-                  <a href="/api/backup" class="btn btn-secondary">ดาวน์โหลดไฟล์สำรอง (.db)</a>
-                  <button type="button" id="btn-restore-file" class="btn btn-outline">เลือกไฟล์กู้คืน (.db)</button>
+                  <a href="/api/backup" class="btn btn-secondary">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>ดาวน์โหลดไฟล์สำรอง (.db)</span>
+                  </a>
+                  <button type="button" id="btn-restore-file" class="btn btn-outline">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <span>เลือกไฟล์กู้คืน (.db)</span>
+                  </button>
                   <input type="file" id="restore-file" accept=".db,.sqlite,.sqlite3" hidden>
                 </div>
               </section>
