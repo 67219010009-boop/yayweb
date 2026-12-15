@@ -1,0 +1,15 @@
+{
+  "name": "moji-ddc-library",
+  "version": "1.0.0",
+  "description": "Portable Dewey Decimal (DDC 000-900) library book borrow-return web app",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node seed.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "sql.js": "^1.12.0"
+  }
+}
