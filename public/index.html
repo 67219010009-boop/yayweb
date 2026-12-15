@@ -26,28 +26,28 @@
 
       <nav class="rail-nav" aria-label="เมนูหลัก">
         <div class="tabs" role="tablist" aria-label="หมวดงานห้องสมุด">
-          <button type="button" class="tab is-active" role="tab" id="tab-btn-dashboard" aria-selected="true" data-tab="dashboard">
+          <button type="button" class="tab is-active" role="tab" id="tab-btn-dashboard" aria-selected="true" tabindex="0" data-tab="dashboard">
             <span class="tab-label">ภาพรวม</span>
             <span class="tab-count is-stamp" id="nav-count-overdue" hidden>
               <span class="visually-hidden">เกินกำหนด </span>
               <span class="tab-count-text" id="nav-count-overdue-text"></span>
             </span>
           </button>
-          <button type="button" class="tab" role="tab" id="tab-btn-loans" aria-selected="false" data-tab="loans">
+          <button type="button" class="tab" role="tab" id="tab-btn-loans" aria-selected="false" tabindex="-1" data-tab="loans">
             <span class="tab-label">ยืม-คืน</span>
             <span class="tab-count" id="nav-count-loans" hidden>
               <span class="visually-hidden">กำลังยืม </span>
               <span class="tab-count-text" id="nav-count-loans-text">0</span>
             </span>
           </button>
-          <button type="button" class="tab" role="tab" id="tab-btn-books" aria-selected="false" data-tab="books">
+          <button type="button" class="tab" role="tab" id="tab-btn-books" aria-selected="false" tabindex="-1" data-tab="books">
             <span class="tab-label">คลังหนังสือดิวอี้</span>
             <span class="tab-count" id="nav-count-books" hidden>
               <span class="visually-hidden">ทั้งหมด </span>
               <span class="tab-count-text" id="nav-count-books-text">0</span>
             </span>
           </button>
-          <button type="button" class="tab" role="tab" id="tab-btn-members" aria-selected="false" data-tab="members">
+          <button type="button" class="tab" role="tab" id="tab-btn-members" aria-selected="false" tabindex="-1" data-tab="members">
             <span class="tab-label">สมาชิก</span>
             <span class="tab-count" id="nav-count-members" hidden>
               <span class="visually-hidden">ทั้งหมด </span>
@@ -162,8 +162,8 @@
                 <p class="hint">ข้อมูลทั้งหมดเก็บอยู่ในไฟล์ <code>data/library.db</code> ไฟล์เดียว สามารถดาวน์โหลดเก็บไว้หรืออัปโหลดกู้คืนได้ทันที</p>
                 <div class="backup-actions">
                   <a href="/api/backup" class="btn btn-secondary">ดาวน์โหลดไฟล์สำรอง (.db)</a>
-                  <label class="btn btn-outline file-label" for="restore-file">เลือกไฟล์กู้คืน (.db)</label>
-                  <input type="file" id="restore-file" accept=".db,.sqlite,.sqlite3" class="visually-hidden">
+                  <button type="button" id="btn-restore-file" class="btn btn-outline">เลือกไฟล์กู้คืน (.db)</button>
+                  <input type="file" id="restore-file" accept=".db,.sqlite,.sqlite3" hidden>
                 </div>
               </section>
             </div>

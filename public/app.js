@@ -109,6 +109,7 @@ function switchTab(tabName) {
     const active = btn.dataset.tab === tabName;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
+    btn.setAttribute('tabindex', active ? '0' : '-1');
   }
   for (const panel of document.querySelectorAll('.panel')) {
     panel.hidden = panel.id !== `panel-${tabName}`;
@@ -192,6 +193,7 @@ function applyDashboardData(data) {
           state.selectedDdc = item.code;
           updateDdcPills();
           switchTab('books');
+          $('tab-btn-books').focus();
         },
       },
       el(
@@ -298,6 +300,8 @@ async function refreshBorrowDatalists() {
       bList.append(el('option', { value: `${b.book_code} — ${b.title} (${b.call_number})` }));
     }
   } catch (err) {
+    state.cachedMembers = [];
+    state.cachedAvailableBooks = [];
     showToast(err.message, true);
   }
 }
@@ -310,12 +314,11 @@ function resolveCatalogInput(raw, items, codeKey, labelKey, entityName) {
   const byCode = items.find((item) => item[codeKey].toLowerCase() === lower);
   if (byCode) return byCode[codeKey];
 
-  const prefix = input.split(/\s*[—|]\s*/)[0].trim();
-  if (prefix && prefix !== input) {
-    const prefixLower = prefix.toLowerCase();
-    const byPrefix = items.find((item) => item[codeKey].toLowerCase() === prefixLower);
-    if (byPrefix) return byPrefix[codeKey];
-  }
+  const byDatalist = items.find((item) => {
+    const code = item[codeKey].toLowerCase();
+    return lower.startsWith(`${code} — `) || lower.startsWith(`${code} | `);
+  });
+  if (byDatalist) return byDatalist[codeKey];
 
   const exactMatches = items.filter((item) => item[labelKey].trim().toLowerCase() === lower);
   if (exactMatches.length === 1) return exactMatches[0][codeKey];
@@ -323,13 +326,19 @@ function resolveCatalogInput(raw, items, codeKey, labelKey, entityName) {
     throw new Error(`พบ${entityName}ชื่อ "${input}" มากกว่า 1 รายการ กรุณาระบุรหัส`);
   }
 
-  const partialMatches = items.filter((item) => item[labelKey].toLowerCase().includes(lower));
-  if (partialMatches.length === 1) return partialMatches[0][codeKey];
-  if (partialMatches.length > 1) {
-    throw new Error(`พบ${entityName}ที่ตรงกับ "${input}" มากกว่า 1 รายการ กรุณาระบุรหัส`);
+  if (/\s+[—|]\s+/.test(input)) {
+    return input.split(/\s+[—|]\s+/)[0].trim();
   }
 
-  return prefix || input;
+  if (!/^[A-Za-z]{0,4}[-_—]?\d+$/.test(input)) {
+    const partialMatches = items.filter((item) => item[labelKey].toLowerCase().includes(lower));
+    if (partialMatches.length === 1) return partialMatches[0][codeKey];
+    if (partialMatches.length > 1) {
+      throw new Error(`พบ${entityName}ที่ตรงกับ "${input}" มากกว่า 1 รายการ กรุณาระบุรหัส`);
+    }
+  }
+
+  return input;
 }
 
 async function loadLoans() {
@@ -745,6 +754,7 @@ function setupEvents() {
   });
 
   // Restore DB
+  $('btn-restore-file').addEventListener('click', () => $('restore-file').click());
   $('restore-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -899,12 +909,11 @@ function setupEvents() {
       }
       if (id) {
         await api(`/api/books/${id}`, { method: 'PUT', body: payload });
-        showToast('อัปเดตข้อมูลหนังสือเรียบร้อยแล้ว');
       } else {
         await api('/api/books', { method: 'POST', body: payload });
-        showToast('เพิ่มหนังสือเรียบร้อยแล้ว');
       }
       $('book-dialog').close();
+      showToast(id ? 'อัปเดตข้อมูลหนังสือเรียบร้อยแล้ว' : 'เพิ่มหนังสือเรียบร้อยแล้ว');
       await Promise.all([loadBooks(), refreshGlobalStats()]);
     } catch (err) {
       setDialogError('book', err.message);
@@ -933,12 +942,11 @@ function setupEvents() {
       };
       if (id) {
         await api(`/api/members/${id}`, { method: 'PUT', body: payload });
-        showToast('อัปเดตข้อมูลสมาชิกเรียบร้อยแล้ว');
       } else {
         await api('/api/members', { method: 'POST', body: payload });
-        showToast('เพิ่มสมาชิกเรียบร้อยแล้ว');
       }
       $('member-dialog').close();
+      showToast(id ? 'อัปเดตข้อมูลสมาชิกเรียบร้อยแล้ว' : 'เพิ่มสมาชิกเรียบร้อยแล้ว');
       await Promise.all([loadMembers(), refreshGlobalStats()]);
     } catch (err) {
       setDialogError('member', err.message);
