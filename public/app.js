@@ -2,6 +2,7 @@
 
 const state = {
   ddc: [],
+  ddcCounts: [],
   settings: { loan_days: 7, fine_per_day: 5 },
   activeTab: 'dashboard',
   selectedDdc: '',
@@ -9,6 +10,8 @@ const state = {
   books: [],
   members: [],
   loans: [],
+  cachedMembers: [],
+  cachedAvailableBooks: [],
 };
 
 const STATUS_LABELS = {
@@ -25,6 +28,7 @@ function el(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs)) {
     if (k === 'className') node.className = v;
     else if (k === 'text') node.textContent = v;
+    else if (k === 'hidden') node.hidden = Boolean(v);
     else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
     else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
   }
@@ -33,6 +37,10 @@ function el(tag, attrs = {}, ...children) {
     node.append(typeof child === 'string' ? document.createTextNode(child) : child);
   }
   return node;
+}
+
+function shortDdcLabel(name) {
+  return String(name || '').split(/[\s,]+/)[0];
 }
 
 let toastTimer;
@@ -45,6 +53,13 @@ function showToast(msg, isError = false) {
   toastTimer = setTimeout(() => {
     toast.hidden = true;
   }, 4000);
+}
+
+function setDialogError(prefix, msg = '') {
+  const box = $(`${prefix}-dialog-error`);
+  if (!box) return;
+  box.textContent = msg;
+  box.hidden = !msg;
 }
 
 async function api(url, options = {}) {
@@ -71,8 +86,21 @@ function addLocalDays(iso, days) {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
+function diffLocalDays(laterIso, earlierIso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(laterIso) || !/^\d{4}-\d{2}-\d{2}$/.test(earlierIso)) return 0;
+  const [y1, m1, d1] = laterIso.split('-').map(Number);
+  const [y2, m2, d2] = earlierIso.split('-').map(Number);
+  return Math.round((Date.UTC(y1, m1 - 1, d1) - Date.UTC(y2, m2 - 1, d2)) / 86400000);
+}
+
 function makeBadge(status, label) {
   return el('span', { className: `badge badge-${status}`, text: label });
+}
+
+function updatePolicyLabels() {
+  const policyText = `ยืม ${state.settings.loan_days} วัน · ปรับ ${state.settings.fine_per_day} บ./วัน`;
+  $('rail-policy-note').textContent = policyText;
+  $('loans-policy-note').textContent = policyText;
 }
 
 function switchTab(tabName) {
@@ -91,65 +119,153 @@ function switchTab(tabName) {
   else if (tabName === 'members') loadMembers();
 }
 
-// --- Dashboard ---
+// --- Dashboard & Live Global Counts ---
+function updateNavBadges(summary) {
+  const overdueBadge = $('nav-count-overdue');
+  if (summary.overdue_loans > 0) {
+    $('nav-count-overdue-text').textContent = `เกิน ${summary.overdue_loans}`;
+    overdueBadge.hidden = false;
+  } else {
+    overdueBadge.hidden = true;
+  }
+
+  $('nav-count-loans-text').textContent = String(summary.active_loans);
+  $('nav-count-loans').hidden = false;
+
+  $('nav-count-books-text').textContent = String(summary.total_books);
+  $('nav-count-books').hidden = false;
+
+  $('nav-count-members-text').textContent = String(summary.total_members);
+  $('nav-count-members').hidden = false;
+}
+
+function updateDdcFilterCounts(totalBooks, ddcCounts) {
+  const allCountEl = $('ddc-count-all');
+  if (allCountEl) allCountEl.textContent = String(totalBooks);
+
+  for (const item of ddcCounts) {
+    const pill = document.querySelector(`#ddc-filter-pills [data-ddc="${item.code}"]`);
+    if (!pill) continue;
+    const countEl = pill.querySelector('.spine-pill-count');
+    if (countEl) countEl.textContent = String(item.count);
+    pill.setAttribute('aria-label', `${item.code} ${item.name} (${item.count} เล่ม)`);
+  }
+}
+
+function applyDashboardData(data) {
+  state.settings = data.settings;
+  state.ddcCounts = data.ddc_counts || [];
+
+  $('dashboard-date').textContent = `ข้อมูล ณ ${data.today}`;
+  $('kpi-total-books').textContent = data.summary.total_books;
+  $('kpi-available-books').textContent = data.summary.available_books;
+  $('kpi-borrowed-books').textContent = data.summary.borrowed_books;
+  $('kpi-overdue-loans').textContent = data.summary.overdue_loans;
+  $('kpi-card-overdue').classList.toggle('has-overdue', data.summary.overdue_loans > 0);
+
+  $('rail-available').textContent = data.summary.available_books;
+  $('rail-active-loans').textContent = data.summary.active_loans;
+  $('rail-overdue').textContent = data.summary.overdue_loans;
+  $('rail-members').textContent = data.summary.total_members;
+  $('rail-stat-overdue').classList.toggle('is-alert', data.summary.overdue_loans > 0);
+
+  updatePolicyLabels();
+  updateNavBadges(data.summary);
+  updateDdcFilterCounts(data.summary.total_books, state.ddcCounts);
+
+  $('setting-loan-days').value = data.settings.loan_days;
+  $('setting-fine-per-day').value = data.settings.fine_per_day;
+
+  const list = $('ddc-overview-list');
+  list.replaceChildren();
+  for (const item of state.ddcCounts) {
+    const shortName = shortDdcLabel(item.name);
+    const btn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'spine-card',
+        'data-ddc': item.code,
+        title: item.name,
+        'aria-label': `${item.code} ${item.name} — ${item.count} เล่ม (ว่าง ${item.available_count} เล่ม)`,
+        onClick: () => {
+          state.selectedDdc = item.code;
+          updateDdcPills();
+          switchTab('books');
+        },
+      },
+      el(
+        'div',
+        { className: 'spine-card-top' },
+        el('span', { className: 'spine-code', text: item.code }),
+        el('span', { className: 'spine-avail', text: `ว่าง ${item.available_count}` })
+      ),
+      el('span', { className: 'spine-title', text: shortName }),
+      el('span', { className: 'spine-meta', text: `${item.count} เล่ม` })
+    );
+    list.append(btn);
+  }
+
+  const tbody = $('overdue-tbody');
+  tbody.replaceChildren();
+  if (!data.overdue_list.length) {
+    tbody.append(el('tr', {}, el('td', { colspan: '5', className: 'empty-cell', text: 'ไม่มีหนังสือเกินกำหนดคืน' })));
+    return;
+  }
+  for (const loan of data.overdue_list) {
+    tbody.append(
+      el(
+        'tr',
+        { className: 'row-overdue' },
+        el(
+          'td',
+          { 'data-label': 'หนังสือ' },
+          el('strong', { text: loan.title }),
+          el('span', { className: 'cell-sub mono', text: `${loan.book_code} · ${loan.call_number}` })
+        ),
+        el(
+          'td',
+          { 'data-label': 'ผู้ยืม' },
+          loan.member_name,
+          el(
+            'span',
+            { className: 'cell-sub' },
+            el('span', { className: 'mono', text: loan.member_code }),
+            loan.department ? ` · ${loan.department}` : ''
+          )
+        ),
+        el(
+          'td',
+          { 'data-label': 'กำหนดคืน' },
+          el('span', { className: 'mono', text: loan.due_date }),
+          el('span', { className: 'cell-sub' }, makeBadge('overdue', `เกิน ${loan.overdue_days} วัน`))
+        ),
+        el('td', { 'data-label': 'ค่าปรับประมาณการ', className: 'mono', text: `${loan.estimated_fine} บาท` }),
+        el(
+          'td',
+          { 'data-label': 'จัดการ' },
+          el('button', { type: 'button', className: 'btn btn-primary btn-sm', text: 'รับคืน', onClick: () => openReturnDialog(loan) })
+        )
+      )
+    );
+  }
+}
+
 async function loadDashboard() {
   try {
     const data = await api('/api/dashboard');
-    state.settings = data.settings;
-    $('kpi-total-books').textContent = data.summary.total_books;
-    $('kpi-available-books').textContent = data.summary.available_books;
-    $('kpi-borrowed-books').textContent = data.summary.borrowed_books;
-    $('kpi-overdue-loans').textContent = data.summary.overdue_loans;
-
-    $('setting-loan-days').value = data.settings.loan_days;
-    $('setting-fine-per-day').value = data.settings.fine_per_day;
-
-    const list = $('ddc-overview-list');
-    list.replaceChildren();
-    for (const item of data.ddc_counts) {
-      const btn = el(
-        'button',
-        {
-          type: 'button',
-          className: 'ddc-row',
-          onClick: () => {
-            state.selectedDdc = item.code;
-            updateDdcPills();
-            switchTab('books');
-          },
-        },
-        el('span', { className: 'ddc-code-badge', text: item.code }),
-        el('span', { className: 'ddc-name', text: item.name }),
-        el('span', { className: 'ddc-count', text: `${item.count} เล่ม (ว่าง ${item.available_count})` })
-      );
-      list.append(btn);
-    }
-
-    const tbody = $('overdue-tbody');
-    tbody.replaceChildren();
-    if (!data.overdue_list.length) {
-      tbody.append(el('tr', {}, el('td', { colspan: '5', className: 'empty-cell', text: 'ไม่มีหนังสือเกินกำหนดคืน' })));
-      return;
-    }
-    for (const loan of data.overdue_list) {
-      tbody.append(
-        el(
-          'tr',
-          { className: 'row-overdue' },
-          el('td', { 'data-label': 'หนังสือ' }, el('strong', { text: loan.title }), el('span', { className: 'cell-sub', text: `${loan.book_code} · ${loan.call_number}` })),
-          el('td', { 'data-label': 'ผู้ยืม' }, loan.member_name, el('span', { className: 'cell-sub', text: `${loan.member_code}${loan.department ? ' · ' + loan.department : ''}` })),
-          el('td', { 'data-label': 'กำหนดคืน' }, loan.due_date, el('span', { className: 'cell-sub', text: `เกิน ${loan.overdue_days} วัน` })),
-          el('td', { 'data-label': 'ค่าปรับประมาณการ' }, `${loan.estimated_fine} บาท`),
-          el(
-            'td',
-            { 'data-label': 'จัดการ' },
-            el('button', { type: 'button', className: 'btn btn-primary btn-sm', text: 'รับคืน', onClick: () => openReturnDialog(loan) })
-          )
-        )
-      );
-    }
+    applyDashboardData(data);
   } catch (err) {
     showToast(err.message, true);
+  }
+}
+
+async function refreshGlobalStats() {
+  try {
+    const data = await api('/api/dashboard');
+    applyDashboardData(data);
+  } catch (_) {
+    // Silent background sync; primary action already succeeded or reported its own error.
   }
 }
 
@@ -168,19 +284,52 @@ async function refreshBorrowDatalists() {
       api('/api/members'),
       api('/api/books?status=available'),
     ]);
+    state.cachedMembers = members;
+    state.cachedAvailableBooks = availBooks;
+
     const mList = $('members-datalist');
     mList.replaceChildren();
     for (const m of members) {
-      mList.append(el('option', { value: `${m.member_code} | ${m.name}` }));
+      mList.append(el('option', { value: `${m.member_code} — ${m.name}` }));
     }
     const bList = $('available-books-datalist');
     bList.replaceChildren();
     for (const b of availBooks) {
-      bList.append(el('option', { value: `${b.book_code} | ${b.title} (${b.call_number})` }));
+      bList.append(el('option', { value: `${b.book_code} — ${b.title} (${b.call_number})` }));
     }
   } catch (err) {
     showToast(err.message, true);
   }
+}
+
+function resolveCatalogInput(raw, items, codeKey, labelKey, entityName) {
+  const input = raw.trim();
+  if (!input) return '';
+  const lower = input.toLowerCase();
+
+  const byCode = items.find((item) => item[codeKey].toLowerCase() === lower);
+  if (byCode) return byCode[codeKey];
+
+  const prefix = input.split(/\s*[—|]\s*/)[0].trim();
+  if (prefix && prefix !== input) {
+    const prefixLower = prefix.toLowerCase();
+    const byPrefix = items.find((item) => item[codeKey].toLowerCase() === prefixLower);
+    if (byPrefix) return byPrefix[codeKey];
+  }
+
+  const exactMatches = items.filter((item) => item[labelKey].trim().toLowerCase() === lower);
+  if (exactMatches.length === 1) return exactMatches[0][codeKey];
+  if (exactMatches.length > 1) {
+    throw new Error(`พบ${entityName}ชื่อ "${input}" มากกว่า 1 รายการ กรุณาระบุรหัส`);
+  }
+
+  const partialMatches = items.filter((item) => item[labelKey].toLowerCase().includes(lower));
+  if (partialMatches.length === 1) return partialMatches[0][codeKey];
+  if (partialMatches.length > 1) {
+    throw new Error(`พบ${entityName}ที่ตรงกับ "${input}" มากกว่า 1 รายการ กรุณาระบุรหัส`);
+  }
+
+  return prefix || input;
 }
 
 async function loadLoans() {
@@ -200,10 +349,10 @@ async function loadLoans() {
       const statusCell = el('td', { 'data-label': 'สถานะ / ค่าปรับ' });
       if (loan.returned_at) {
         statusCell.append(makeBadge('returned', `คืนแล้ว ${loan.returned_at}`));
-        if (loan.fine_amount > 0) statusCell.append(el('span', { className: 'cell-sub', text: `ค่าปรับ ${loan.fine_amount} บาท` }));
+        if (loan.fine_amount > 0) statusCell.append(el('span', { className: 'cell-sub mono', text: `ค่าปรับ ${loan.fine_amount} บาท` }));
       } else if (loan.is_overdue) {
         statusCell.append(makeBadge('overdue', `เกินกำหนด ${loan.overdue_days} วัน`));
-        statusCell.append(el('span', { className: 'cell-sub', text: `ค่าปรับประมาณ ${loan.estimated_fine} บาท` }));
+        statusCell.append(el('span', { className: 'cell-sub mono', text: `ค่าปรับประมาณ ${loan.estimated_fine} บาท` }));
       } else {
         statusCell.append(makeBadge('borrowed', 'กำลังยืม'));
       }
@@ -221,10 +370,25 @@ async function loadLoans() {
         el(
           'tr',
           { className: loan.is_overdue ? 'row-overdue' : '' },
-          el('td', { 'data-label': 'หนังสือ' }, el('strong', { text: loan.title }), el('span', { className: 'cell-sub', text: `${loan.book_code} · ${loan.call_number}` })),
-          el('td', { 'data-label': 'ผู้ยืม' }, loan.member_name, el('span', { className: 'cell-sub', text: `${loan.member_code}${loan.department ? ' · ' + loan.department : ''}` })),
-          el('td', { 'data-label': 'วันที่ยืม', text: loan.borrowed_at }),
-          el('td', { 'data-label': 'กำหนดคืน', text: loan.due_date }),
+          el(
+            'td',
+            { 'data-label': 'หนังสือ' },
+            el('strong', { text: loan.title }),
+            el('span', { className: 'cell-sub mono', text: `${loan.book_code} · ${loan.call_number}` })
+          ),
+          el(
+            'td',
+            { 'data-label': 'ผู้ยืม' },
+            loan.member_name,
+            el(
+              'span',
+              { className: 'cell-sub' },
+              el('span', { className: 'mono', text: loan.member_code }),
+              loan.department ? ` · ${loan.department}` : ''
+            )
+          ),
+          el('td', { 'data-label': 'วันที่ยืม', className: 'mono', text: loan.borrowed_at }),
+          el('td', { 'data-label': 'กำหนดคืน', className: 'mono', text: loan.due_date }),
           statusCell,
           actionsCell
         )
@@ -235,15 +399,9 @@ async function loadLoans() {
   }
 }
 
-function diffLocalDays(laterIso, earlierIso) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(laterIso) || !/^\d{4}-\d{2}-\d{2}$/.test(earlierIso)) return 0;
-  const [y1, m1, d1] = laterIso.split('-').map(Number);
-  const [y2, m2, d2] = earlierIso.split('-').map(Number);
-  return Math.round((Date.UTC(y1, m1 - 1, d1) - Date.UTC(y2, m2 - 1, d2)) / 86400000);
-}
-
 function openReturnDialog(loan) {
   const form = $('return-form');
+  setDialogError('return', '');
   form.dataset.dueDate = loan.due_date;
   form.dataset.fineEdited = 'false';
   $('return-loan-id').value = loan.id;
@@ -261,42 +419,67 @@ function buildDdcControls() {
   const pills = $('ddc-filter-pills');
   pills.replaceChildren();
   pills.append(
-    el('button', {
-      type: 'button',
-      className: 'pill is-active',
-      'data-ddc': '',
-      text: 'ทั้งหมด (000–900)',
-      onClick: () => {
-        state.selectedDdc = '';
-        updateDdcPills();
-        loadBooks();
-      },
-    })
-  );
-  const select = $('book-ddc-select');
-  select.replaceChildren();
-  for (const c of state.ddc) {
-    pills.append(
-      el('button', {
+    el(
+      'button',
+      {
         type: 'button',
-        className: 'pill',
-        'data-ddc': c.code,
-        title: c.name,
-        text: `${c.code} ${c.name.split(' ')[0]}`,
+        className: 'spine-pill is-active',
+        'aria-pressed': 'true',
+        'data-ddc': '',
         onClick: () => {
-          state.selectedDdc = c.code;
+          state.selectedDdc = '';
           updateDdcPills();
           loadBooks();
         },
-      })
+      },
+      el(
+        'span',
+        { className: 'spine-pill-top' },
+        el('span', { className: 'spine-pill-code', text: '000–900' }),
+        el('span', { className: 'spine-pill-count', id: 'ddc-count-all', text: '0' })
+      ),
+      el('span', { className: 'spine-pill-name', text: 'ทั้งหมด' })
+    )
+  );
+
+  const select = $('book-ddc-select');
+  select.replaceChildren();
+  for (const c of state.ddc) {
+    const shortName = shortDdcLabel(c.name);
+    pills.append(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'spine-pill',
+          'aria-pressed': 'false',
+          'data-ddc': c.code,
+          title: c.name,
+          'aria-label': `${c.code} ${c.name}`,
+          onClick: () => {
+            state.selectedDdc = c.code;
+            updateDdcPills();
+            loadBooks();
+          },
+        },
+        el(
+          'span',
+          { className: 'spine-pill-top' },
+          el('span', { className: 'spine-pill-code', text: c.code }),
+          el('span', { className: 'spine-pill-count', 'data-ddc-count': c.code, text: '0' })
+        ),
+        el('span', { className: 'spine-pill-name', text: shortName })
+      )
     );
     select.append(el('option', { value: c.code, text: `${c.code} — ${c.name}` }));
   }
 }
 
 function updateDdcPills() {
-  for (const pill of $('ddc-filter-pills').querySelectorAll('.pill')) {
-    pill.classList.toggle('is-active', pill.dataset.ddc === state.selectedDdc);
+  for (const pill of $('ddc-filter-pills').querySelectorAll('.spine-pill')) {
+    const active = pill.dataset.ddc === state.selectedDdc;
+    pill.classList.toggle('is-active', active);
+    pill.setAttribute('aria-pressed', String(active));
   }
 }
 
@@ -310,6 +493,8 @@ async function loadBooks() {
     if (status) params.set('status', status);
 
     state.books = await api(`/api/books?${params}`);
+    $('books-result-count').textContent = `แสดง ${state.books.length} รายการ`;
+
     const tbody = $('books-tbody');
     tbody.replaceChildren();
     if (!state.books.length) {
@@ -322,10 +507,20 @@ async function loadBooks() {
         el(
           'tr',
           {},
-          el('td', { 'data-label': 'เลขเรียกหนังสือ' }, el('strong', { text: book.call_number })),
-          el('td', { 'data-label': 'หมวดดิวอี้' }, el('span', { className: 'ddc-code-badge', text: book.ddc_code }), el('span', { className: 'cell-sub', text: `${book.ddc_main} ${book.ddc_name}` })),
-          el('td', { 'data-label': 'รหัสทะเบียน', text: book.book_code }),
-          el('td', { 'data-label': 'ชื่อหนังสือ / ผู้แต่ง' }, el('strong', { text: book.title }), el('span', { className: 'cell-sub', text: [book.author, book.publisher, book.publish_year].filter(Boolean).join(' · ') || '-' })),
+          el('td', { 'data-label': 'เลขเรียกหนังสือ' }, el('span', { className: 'code-chip', text: book.call_number })),
+          el(
+            'td',
+            { 'data-label': 'หมวดดิวอี้' },
+            el('span', { className: 'ddc-code-badge', 'data-ddc': book.ddc_main, text: book.ddc_code }),
+            el('span', { className: 'cell-sub', text: `${book.ddc_main} ${shortDdcLabel(book.ddc_name)}` })
+          ),
+          el('td', { 'data-label': 'รหัสทะเบียน', className: 'code-chip', text: book.book_code }),
+          el(
+            'td',
+            { 'data-label': 'ชื่อหนังสือ / ผู้แต่ง' },
+            el('strong', { text: book.title }),
+            el('span', { className: 'cell-sub', text: [book.author, book.publisher, book.publish_year].filter(Boolean).join(' · ') || '-' })
+          ),
           el('td', { 'data-label': 'สถานะ' }, makeBadge(book.status, STATUS_LABELS[book.status] || book.status)),
           el(
             'td',
@@ -348,6 +543,7 @@ async function loadBooks() {
 function openBookDialog(book = null) {
   const form = $('book-form');
   form.reset();
+  setDialogError('book', '');
   $('book-dialog-title').textContent = book ? 'แก้ไขข้อมูลหนังสือ' : 'เพิ่มหนังสือใหม่';
   $('book-id').value = book ? book.id : '';
   $('book-code').value = book ? book.book_code : '';
@@ -375,7 +571,7 @@ async function deleteBook(book) {
   try {
     await api(`/api/books/${book.id}`, { method: 'DELETE' });
     showToast('ลบหนังสือเรียบร้อยแล้ว');
-    loadBooks();
+    await Promise.all([loadBooks(), refreshGlobalStats()]);
   } catch (err) {
     showToast(err.message, true);
   }
@@ -399,11 +595,11 @@ async function loadMembers() {
         el(
           'tr',
           {},
-          el('td', { 'data-label': 'รหัสสมาชิก' }, el('strong', { text: m.member_code })),
+          el('td', { 'data-label': 'รหัสสมาชิก' }, el('span', { className: 'code-chip', text: m.member_code })),
           el('td', { 'data-label': 'ชื่อ-สกุล', text: m.name }),
           el('td', { 'data-label': 'ชั้นเรียน / แผนก', text: m.department || '-' }),
-          el('td', { 'data-label': 'เบอร์ติดต่อ', text: m.phone || '-' }),
-          el('td', { 'data-label': 'กำลังยืม / รวม', text: `${m.active_loans} / ${m.total_loans} รายการ` }),
+          el('td', { 'data-label': 'เบอร์ติดต่อ', className: 'mono', text: m.phone || '-' }),
+          el('td', { 'data-label': 'กำลังยืม / รวม', className: 'mono', text: `${m.active_loans} / ${m.total_loans} รายการ` }),
           el(
             'td',
             { 'data-label': 'จัดการ' },
@@ -425,6 +621,7 @@ async function loadMembers() {
 
 function openMemberDialog(member = null) {
   $('member-form').reset();
+  setDialogError('member', '');
   $('member-dialog-title').textContent = member ? 'แก้ไขข้อมูลสมาชิก' : 'เพิ่มสมาชิกใหม่';
   $('member-id').value = member ? member.id : '';
   $('member-code').value = member ? member.member_code : '';
@@ -439,7 +636,7 @@ async function deleteMember(member) {
   try {
     await api(`/api/members/${member.id}`, { method: 'DELETE' });
     showToast('ลบสมาชิกเรียบร้อยแล้ว');
-    loadMembers();
+    await Promise.all([loadMembers(), refreshGlobalStats()]);
   } catch (err) {
     showToast(err.message, true);
   }
@@ -459,11 +656,16 @@ async function openMemberHistory(member) {
           el(
             'tr',
             {},
-            el('td', { 'data-label': 'หนังสือ' }, el('strong', { text: l.title }), el('span', { className: 'cell-sub', text: `${l.book_code} · ${l.call_number}` })),
-            el('td', { 'data-label': 'วันที่ยืม', text: l.borrowed_at }),
-            el('td', { 'data-label': 'กำหนดคืน', text: l.due_date }),
-            el('td', { 'data-label': 'วันที่คืน', text: l.returned_at || 'ยังไม่คืน' }),
-            el('td', { 'data-label': 'ค่าปรับ', text: `${l.returned_at ? l.fine_amount : l.estimated_fine} บาท` })
+            el(
+              'td',
+              { 'data-label': 'หนังสือ' },
+              el('strong', { text: l.title }),
+              el('span', { className: 'cell-sub mono', text: `${l.book_code} · ${l.call_number}` })
+            ),
+            el('td', { 'data-label': 'วันที่ยืม', className: 'mono', text: l.borrowed_at }),
+            el('td', { 'data-label': 'กำหนดคืน', className: 'mono', text: l.due_date }),
+            el('td', { 'data-label': 'วันที่คืน', className: l.returned_at ? 'mono' : '', text: l.returned_at || 'ยังไม่คืน' }),
+            el('td', { 'data-label': 'ค่าปรับ', className: 'mono', text: `${l.returned_at ? l.fine_amount : l.estimated_fine} บาท` })
           )
         );
       }
@@ -476,9 +678,24 @@ async function openMemberHistory(member) {
 
 // --- Event Wiring ---
 function setupEvents() {
-  for (const btn of document.querySelectorAll('.tab')) {
+  const tabs = Array.from(document.querySelectorAll('.tab'));
+  for (const btn of tabs) {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   }
+
+  document.querySelector('[role="tablist"]').addEventListener('keydown', (e) => {
+    const idx = tabs.indexOf(document.activeElement);
+    if (idx === -1) return;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = tabs.length - 1;
+    if (nextIdx === -1) return;
+    e.preventDefault();
+    tabs[nextIdx].focus();
+    switchTab(tabs[nextIdx].dataset.tab);
+  });
 
   for (const btn of document.querySelectorAll('[data-close-dialog]')) {
     btn.addEventListener('click', () => $(btn.dataset.closeDialog).close());
@@ -517,6 +734,7 @@ function setupEvents() {
         },
       });
       $('borrow-due-date').value = addLocalDays(todayLocalIso(), state.settings.loan_days);
+      updatePolicyLabels();
       showToast('บันทึกการตั้งค่าเรียบร้อยแล้ว');
       loadDashboard();
     } catch (err) {
@@ -539,8 +757,9 @@ function setupEvents() {
         headers: { 'Content-Type': 'application/octet-stream' },
         body: buf,
       });
+      await loadDashboard();
+      $('borrow-due-date').value = addLocalDays(todayLocalIso(), state.settings.loan_days);
       showToast(res.message || 'กู้คืนฐานข้อมูลสำเร็จ');
-      loadDashboard();
     } catch (err) {
       showToast(err.message, true);
     }
@@ -552,8 +771,20 @@ function setupEvents() {
     const submitBtn = e.target.querySelector('button[type="submit"]');
     submitBtn.disabled = true;
     try {
-      const memberCode = $('borrow-member').value.split('|')[0].trim();
-      const bookCode = $('borrow-book').value.split('|')[0].trim();
+      const memberCode = resolveCatalogInput(
+        $('borrow-member').value,
+        state.cachedMembers,
+        'member_code',
+        'name',
+        'สมาชิก'
+      );
+      const bookCode = resolveCatalogInput(
+        $('borrow-book').value,
+        state.cachedAvailableBooks,
+        'book_code',
+        'title',
+        'หนังสือ'
+      );
       await api('/api/loans/borrow', {
         method: 'POST',
         body: {
@@ -565,8 +796,10 @@ function setupEvents() {
       });
       $('borrow-book').value = '';
       $('borrow-notes').value = '';
+      $('borrow-due-date').value = addLocalDays(todayLocalIso(), state.settings.loan_days);
       showToast('บันทึกการยืมหนังสือเรียบร้อยแล้ว');
-      await loadLoansTab();
+      await Promise.all([loadLoansTab(), refreshGlobalStats()]);
+      $('borrow-book').focus();
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -579,7 +812,9 @@ function setupEvents() {
     pill.addEventListener('click', () => {
       state.loanStatus = pill.dataset.loanStatus;
       for (const p of document.querySelectorAll('[data-loan-status]')) {
-        p.classList.toggle('is-active', p === pill);
+        const active = p === pill;
+        p.classList.toggle('is-active', active);
+        p.setAttribute('aria-pressed', String(active));
       }
       loadLoans();
     });
@@ -602,6 +837,7 @@ function setupEvents() {
     e.preventDefault();
     const submitBtn = e.target.querySelector('button[type="submit"]');
     submitBtn.disabled = true;
+    setDialogError('return', '');
     try {
       const loanId = $('return-loan-id').value;
       await api(`/api/loans/${loanId}/return`, {
@@ -615,10 +851,10 @@ function setupEvents() {
       });
       $('return-dialog').close();
       showToast('รับคืนหนังสือเรียบร้อยแล้ว');
-      if (state.activeTab === 'dashboard') loadDashboard();
-      else loadLoansTab();
+      if (state.activeTab === 'dashboard') await loadDashboard();
+      else await Promise.all([loadLoansTab(), refreshGlobalStats()]);
     } catch (err) {
-      showToast(err.message, true);
+      setDialogError('return', err.message);
     } finally {
       submitBtn.disabled = false;
     }
@@ -645,6 +881,7 @@ function setupEvents() {
     e.preventDefault();
     const submitBtn = e.target.querySelector('button[type="submit"]');
     submitBtn.disabled = true;
+    setDialogError('book', '');
     try {
       const id = $('book-id').value;
       const payload = {
@@ -668,9 +905,9 @@ function setupEvents() {
         showToast('เพิ่มหนังสือเรียบร้อยแล้ว');
       }
       $('book-dialog').close();
-      loadBooks();
+      await Promise.all([loadBooks(), refreshGlobalStats()]);
     } catch (err) {
-      showToast(err.message, true);
+      setDialogError('book', err.message);
     } finally {
       submitBtn.disabled = false;
     }
@@ -685,6 +922,7 @@ function setupEvents() {
     e.preventDefault();
     const submitBtn = e.target.querySelector('button[type="submit"]');
     submitBtn.disabled = true;
+    setDialogError('member', '');
     try {
       const id = $('member-id').value;
       const payload = {
@@ -701,9 +939,9 @@ function setupEvents() {
         showToast('เพิ่มสมาชิกเรียบร้อยแล้ว');
       }
       $('member-dialog').close();
-      loadMembers();
+      await Promise.all([loadMembers(), refreshGlobalStats()]);
     } catch (err) {
-      showToast(err.message, true);
+      setDialogError('member', err.message);
     } finally {
       submitBtn.disabled = false;
     }
