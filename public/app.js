@@ -233,6 +233,12 @@ async function applyAuthView(user) {
     authScreen.hidden = false;
     $('login-form').reset();
     $('register-form').reset();
+    $('login-form').hidden = false;
+    $('register-form').hidden = true;
+    $('auth-tab-login').classList.add('is-active');
+    $('auth-tab-login').setAttribute('aria-selected', 'true');
+    $('auth-tab-register').classList.remove('is-active');
+    $('auth-tab-register').setAttribute('aria-selected', 'false');
     $('login-error').hidden = true;
     $('register-error').hidden = true;
     return;

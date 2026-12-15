@@ -121,6 +121,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   font-family: var(--font-sans);
@@ -198,7 +202,7 @@ body {
   margin-inline: auto;
 }
 
-.auth-theme-btn {
+.theme-toggle.auth-theme-btn {
   width: auto;
   padding-inline: 0.9rem;
 }
@@ -317,9 +321,10 @@ body {
 
 .rail-user-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.35rem;
+  gap: 0.3rem;
 }
 
 .role-badge {
@@ -346,10 +351,17 @@ body {
 }
 
 .rail-user-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.35rem;
   margin-block-start: 0.35rem;
+}
+
+.rail-user-actions .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 0.45rem;
+  font-size: 0.76rem;
 }
 
 .kpi-grid-3 {
