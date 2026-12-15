@@ -46,6 +46,15 @@ function parseId(raw) {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+function parseStrictInt(raw) {
+  if (typeof raw === 'number') return Number.isInteger(raw) ? raw : null;
+  if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  return null;
+}
+
 function cleanStr(val, maxLen = 300) {
   return typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
 }
@@ -78,12 +87,12 @@ function createApp(db) {
   });
 
   app.put('/api/settings', (req, res) => {
-    const loanDays = Number(req.body?.loan_days);
-    const finePerDay = Number(req.body?.fine_per_day);
-    if (!Number.isInteger(loanDays) || loanDays < 1 || loanDays > 365) {
+    const loanDays = parseStrictInt(req.body?.loan_days);
+    const finePerDay = parseStrictInt(req.body?.fine_per_day);
+    if (loanDays === null || loanDays < 1 || loanDays > 365) {
       return res.status(400).json({ error: 'จำนวนวันให้ยืมต้องเป็นเลขจำนวนเต็ม 1–365 วัน' });
     }
-    if (!Number.isInteger(finePerDay) || finePerDay < 0 || finePerDay > 10000) {
+    if (finePerDay === null || finePerDay < 0 || finePerDay > 10000) {
       return res.status(400).json({ error: 'ค่าปรับต่อวันต้องเป็นเลขจำนวนเต็ม 0–10,000 บาท' });
     }
     db.transaction(() => {
@@ -557,8 +566,8 @@ function createApp(db) {
     let fine_amount = overdueDays * fine_per_day;
 
     if (req.body?.fine_amount !== undefined && req.body?.fine_amount !== null && req.body?.fine_amount !== '') {
-      const override = Number(req.body.fine_amount);
-      if (!Number.isInteger(override) || override < 0 || override > 1000000) {
+      const override = parseStrictInt(req.body.fine_amount);
+      if (override === null || override < 0 || override > 1000000) {
         return res.status(400).json({ error: 'ค่าปรับต้องเป็นเลขจำนวนเต็มตั้งแต่ 0 ขึ้นไป' });
       }
       fine_amount = override;

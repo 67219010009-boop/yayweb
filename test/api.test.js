@@ -180,11 +180,15 @@ test('Borrow/return lifecycle, double-borrow 409, overdue fines across year boun
     assert.equal((await ctx.api(`/api/books/${book.id}`, { method: 'DELETE' })).status, 409);
     assert.equal((await ctx.api(`/api/members/${member.id}`, { method: 'DELETE' })).status, 409);
 
-    // Borrow again and return with fine waived (0) and damaged status
+    // Borrow again and test invalid fine_amount / returned_at < borrowed_at, then return with fine waived (0) and damaged status
     const loan2 = (await ctx.api('/api/loans/borrow', {
       method: 'POST',
       body: { book_id: book.id, member_id: member.id, borrowed_at: '2027-01-03', due_date: '2027-01-05' },
     })).data;
+    assert.equal((await ctx.api(`/api/loans/${loan2.id}/return`, { method: 'POST', body: { returned_at: '2027-01-02' } })).status, 400);
+    assert.equal((await ctx.api(`/api/loans/${loan2.id}/return`, { method: 'POST', body: { returned_at: '2027-01-10', fine_amount: false } })).status, 400);
+    assert.equal((await ctx.api(`/api/loans/${loan2.id}/return`, { method: 'POST', body: { returned_at: '2027-01-10', fine_amount: '   ' } })).status, 400);
+
     const ret2 = await ctx.api(`/api/loans/${loan2.id}/return`, {
       method: 'POST',
       body: { returned_at: '2027-01-10', fine_amount: 0, book_status: 'damaged' },
@@ -192,6 +196,13 @@ test('Borrow/return lifecycle, double-borrow 409, overdue fines across year boun
     assert.equal(ret2.status, 200);
     assert.equal(ret2.data.fine_amount, 0);
     assert.equal((await ctx.api('/api/books?q=BK-100')).data[0].status, 'damaged');
+
+    // Borrowing a lost book returns 409 without adding a loan
+    const lostBook = (await ctx.api('/api/books', {
+      method: 'POST',
+      body: { book_code: 'BK-102', title: 'หนังสือสูญหาย', ddc_code: '530', status: 'lost' },
+    })).data;
+    assert.equal((await ctx.api('/api/loans/borrow', { method: 'POST', body: { book_id: lostBook.id, member_id: member.id } })).status, 409);
 
     // Member loans endpoint shows both loans
     const history = await ctx.api(`/api/members/${member.id}/loans`);
@@ -222,6 +233,15 @@ test('Dashboard, settings, backup download, and restore validation', async () =>
     assert.equal(setRes.status, 200);
     assert.equal(setRes.data.loan_days, 14);
     assert.equal(setRes.data.fine_per_day, 10);
+
+    // Non-numeric falsy values must return 400 (never silently coerce to 0)
+    for (const badVal of [null, '', '   ', false, []]) {
+      const badSet = await ctx.api('/api/settings', {
+        method: 'PUT',
+        body: { loan_days: 7, fine_per_day: badVal },
+      });
+      assert.equal(badSet.status, 400, `Expected settings fine_per_day=${JSON.stringify(badVal)} to return 400`);
+    }
 
     // Backup returns SQLite buffer
     const backup = await ctx.api('/api/backup');

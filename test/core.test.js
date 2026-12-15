@@ -8,6 +8,8 @@ const path = require('node:path');
 
 const { DDC_CLASSES, validateDdc, getDdcName } = require('../ddc');
 const { initDb } = require('../db');
+const { seed } = require('../seed');
+const initSqlJs = require('sql.js');
 
 function makeTempDbPath() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moji-core-'));
@@ -117,6 +119,56 @@ test('restoreBuffer rejects invalid files while preserving existing data and acc
 
     await db.restoreBuffer(backup);
     assert.equal(db.get('SELECT name FROM members WHERE member_code = ?', ['M-001']).name, 'สมาชิกเดิม');
+    db.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restoreBuffer rejects DB with matching table names but wrong columns without breaking live handle', async () => {
+  const { dir, dbPath } = makeTempDbPath();
+  try {
+    const db = await initDb(dbPath);
+    db.run(
+      'INSERT INTO members (member_code, name, department, phone, created_at) VALUES (?, ?, ?, ?, ?)',
+      ['M-KEEP', 'อยู่ครบ', '', '', '2026-12-15T00:00:00Z']
+    );
+
+    const SQL = await initSqlJs();
+    const bad = new SQL.Database();
+    bad.run(`
+      CREATE TABLE books (id INTEGER);
+      CREATE TABLE members (id INTEGER);
+      CREATE TABLE loans (id INTEGER);
+      CREATE TABLE settings (wrong_col TEXT);
+    `);
+    const badBuf = Buffer.from(bad.export());
+    bad.close();
+
+    await assert.rejects(() => db.restoreBuffer(badBuf));
+
+    // Live DB handle must still be open and retain original data
+    assert.equal(db.get('SELECT name FROM members WHERE member_code = ?', ['M-KEEP']).name, 'อยู่ครบ');
+    db.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('seed populates all 10 DDC classes idempotently', async () => {
+  const { dir, dbPath } = makeTempDbPath();
+  try {
+    const first = await seed(dbPath);
+    assert.equal(first.booksAdded, 10);
+    assert.equal(first.membersAdded, 3);
+
+    const second = await seed(dbPath);
+    assert.equal(second.booksAdded, 0);
+    assert.equal(second.membersAdded, 0);
+
+    const db = await initDb(dbPath);
+    const mains = db.all('SELECT DISTINCT ddc_main FROM books ORDER BY ddc_main ASC').map((r) => r.ddc_main);
+    assert.deepEqual(mains, ['000', '100', '200', '300', '400', '500', '600', '700', '800', '900']);
     db.close();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

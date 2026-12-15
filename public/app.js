@@ -235,7 +235,17 @@ async function loadLoans() {
   }
 }
 
+function diffLocalDays(laterIso, earlierIso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(laterIso) || !/^\d{4}-\d{2}-\d{2}$/.test(earlierIso)) return 0;
+  const [y1, m1, d1] = laterIso.split('-').map(Number);
+  const [y2, m2, d2] = earlierIso.split('-').map(Number);
+  return Math.round((Date.UTC(y1, m1 - 1, d1) - Date.UTC(y2, m2 - 1, d2)) / 86400000);
+}
+
 function openReturnDialog(loan) {
+  const form = $('return-form');
+  form.dataset.dueDate = loan.due_date;
+  form.dataset.fineEdited = 'false';
   $('return-loan-id').value = loan.id;
   $('return-date').value = todayLocalIso();
   $('return-fine').value = loan.estimated_fine ?? 0;
@@ -578,6 +588,16 @@ function setupEvents() {
   $('loan-search').addEventListener('input', loadLoans);
 
   // Return form
+  $('return-fine').addEventListener('input', () => {
+    $('return-form').dataset.fineEdited = 'true';
+  });
+  $('return-date').addEventListener('change', () => {
+    const form = $('return-form');
+    if (form.dataset.fineEdited === 'true' || !form.dataset.dueDate) return;
+    const overdueDays = Math.max(0, diffLocalDays($('return-date').value, form.dataset.dueDate));
+    $('return-fine').value = overdueDays * state.settings.fine_per_day;
+  });
+
   $('return-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const submitBtn = e.target.querySelector('button[type="submit"]');

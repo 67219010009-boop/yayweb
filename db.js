@@ -5,7 +5,12 @@ const path = require('node:path');
 const initSqlJs = require('sql.js');
 
 const SQLITE_HEADER = 'SQLite format 3\0';
-const REQUIRED_TABLES = ['books', 'members', 'loans', 'settings'];
+const REQUIRED_SCHEMA = {
+  books: ['id', 'book_code', 'title', 'author', 'isbn', 'ddc_code', 'ddc_main', 'call_number', 'publisher', 'publish_year', 'status', 'created_at'],
+  members: ['id', 'member_code', 'name', 'department', 'phone', 'created_at'],
+  loans: ['id', 'book_id', 'member_id', 'borrowed_at', 'due_date', 'returned_at', 'fine_amount', 'notes'],
+  settings: ['key', 'value'],
+};
 
 const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS books (
@@ -165,11 +170,28 @@ async function initDb(dbPath = path.join(__dirname, 'data', 'library.db')) {
       } finally {
         tblStmt.free();
       }
-      for (const req of REQUIRED_TABLES) {
-        if (!tables.has(req)) {
-          throw new Error(`ไฟล์ฐานข้อมูลไม่ครบตารางที่จำเป็น (ขาดตาราง ${req})`);
+      for (const [tableName, requiredCols] of Object.entries(REQUIRED_SCHEMA)) {
+        if (!tables.has(tableName)) {
+          throw new Error(`ไฟล์ฐานข้อมูลไม่ครบตารางที่จำเป็น (ขาดตาราง ${tableName})`);
+        }
+        const colStmt = candidate.prepare(`PRAGMA table_info(${tableName});`);
+        const cols = new Set();
+        try {
+          while (colStmt.step()) cols.add(String(colStmt.get()[1]));
+        } finally {
+          colStmt.free();
+        }
+        for (const col of requiredCols) {
+          if (!cols.has(col)) {
+            throw new Error(`โครงสร้างตาราง ${tableName} ไม่ตรงกับระบบ (ขาดคอลัมน์ ${col})`);
+          }
         }
       }
+
+      // Validate candidate is usable before closing the live DB handle
+      candidate.run('PRAGMA foreign_keys = ON;');
+      candidate.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('loan_days', '7');");
+      candidate.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('fine_per_day', '5');");
     } catch (err) {
       if (candidate) candidate.close();
       throw err;
@@ -181,7 +203,7 @@ async function initDb(dbPath = path.join(__dirname, 'data', 'library.db')) {
     }
     sqlite.close();
     sqlite = candidate;
-    ensureReady(true);
+    persist();
   }
 
   function close() {
