@@ -97,6 +97,53 @@ function makeBadge(status, label) {
   return el('span', { className: `badge badge-${status}`, text: label });
 }
 
+function makeSvgIcon(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const paths = {
+    check: ['M20 6 9 17l-5-5'],
+    book: ['M4 19.5A2.5 2.5 0 0 1 6.5 17H20', 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z'],
+    inbox: ['M22 12h-6l-2 3h-4l-2-3H2', 'M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z'],
+  }[kind] || ['M12 5v14M5 12h14'];
+  for (const d of paths) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+function makeEmptyRow(colspan, { title, sub = '', icon = 'inbox', positive = false, actionLabel = '', onAction = null }) {
+  const box = el(
+    'div',
+    { className: 'empty-state' },
+    el('span', { className: `empty-state-icon${positive ? ' is-ok' : ''}` }, makeSvgIcon(icon)),
+    el('p', { className: 'empty-state-title', text: title }),
+    sub ? el('p', { className: 'empty-state-sub', text: sub }) : null,
+    actionLabel && onAction
+      ? el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: actionLabel, onClick: onAction })
+      : null
+  );
+  return el('tr', {}, el('td', { colspan: String(colspan), className: 'empty-cell' }, box));
+}
+
+function updateBookSpinePreview() {
+  const preview = $('book-spine-preview');
+  if (!preview) return;
+  const ddcVal = $('book-ddc-code').value.trim();
+  const main = /^\d/.test(ddcVal) ? `${ddcVal[0]}00` : ($('book-ddc-select').value || '000');
+  const ddcInfo = state.ddc.find((c) => c.code === main);
+  const callVal = $('book-call-number').value.trim() || ddcVal || main;
+  const titleVal = $('book-title').value.trim() || 'ตัวอย่างป้ายสันหนังสือ';
+  preview.setAttribute('data-ddc', ddcInfo ? main : '000');
+  $('spine-preview-call').textContent = callVal;
+  $('spine-preview-title').textContent = titleVal;
+  $('spine-preview-class').textContent = ddcInfo ? `${ddcInfo.code} — ${ddcInfo.name}` : 'ระบุเลขหมู่ดิวอี้ 3 หลัก (000–999)';
+}
+
 function updatePolicyLabels() {
   const policyText = `ยืม ${state.settings.loan_days} วัน · ปรับ ${state.settings.fine_per_day} บ./วัน`;
   $('rail-policy-note').textContent = policyText;
@@ -164,6 +211,30 @@ function applyDashboardData(data) {
   $('kpi-overdue-loans').textContent = data.summary.overdue_loans;
   $('kpi-card-overdue').classList.toggle('has-overdue', data.summary.overdue_loans > 0);
 
+  const availPct = data.summary.total_books > 0
+    ? Math.round((data.summary.available_books / data.summary.total_books) * 100)
+    : 0;
+  $('kpi-foot-total').textContent = `สมาชิกทั้งหมด ${data.summary.total_members} คน`;
+  $('kpi-foot-available').textContent = `พร้อมหมุนเวียน ${availPct}% ของคลัง`;
+  $('kpi-foot-borrowed').textContent = data.summary.active_loans > 0 ? `กำลังใช้งาน ${data.summary.active_loans} รายการ` : 'ยังไม่มีรายการค้างยืม';
+  $('kpi-foot-overdue').textContent = data.summary.overdue_loans > 0 ? `ต้องติดตามคืน ${data.summary.overdue_loans} รายการ` : 'ทุกรายการอยู่ในกำหนดปกติ';
+
+  const ribbon = $('ddc-balance-ribbon');
+  ribbon.replaceChildren();
+  const nonEmptyClasses = state.ddcCounts.filter((c) => c.count > 0);
+  $('ddc-balance-label').textContent = `ใช้งานแล้ว ${nonEmptyClasses.length} / 10 หมวด`;
+  if (data.summary.total_books > 0) {
+    for (const item of nonEmptyClasses) {
+      const seg = el('span', {
+        className: 'balance-seg',
+        'data-ddc': item.code,
+        title: `${item.code} ${shortDdcLabel(item.name)}: ${item.count} เล่ม`,
+      });
+      seg.style.flexGrow = String(item.count);
+      ribbon.append(seg);
+    }
+  }
+
   $('rail-available').textContent = data.summary.available_books;
   $('rail-active-loans').textContent = data.summary.active_loans;
   $('rail-overdue').textContent = data.summary.overdue_loans;
@@ -220,7 +291,14 @@ function applyDashboardData(data) {
   const tbody = $('overdue-tbody');
   tbody.replaceChildren();
   if (!data.overdue_list.length) {
-    tbody.append(el('tr', {}, el('td', { colspan: '5', className: 'empty-cell', text: 'ไม่มีหนังสือเกินกำหนดคืน' })));
+    tbody.append(
+      makeEmptyRow(5, {
+        title: 'ไม่มีหนังสือเกินกำหนดคืน',
+        sub: 'รายการยืมทั้งหมดอยู่ในระยะเวลาที่กำหนด',
+        icon: 'check',
+        positive: true,
+      })
+    );
     return;
   }
   for (const loan of data.overdue_list) {
@@ -516,11 +594,41 @@ async function loadBooks() {
     const tbody = $('books-tbody');
     tbody.replaceChildren();
     if (!state.books.length) {
-      tbody.append(el('tr', {}, el('td', { colspan: '6', className: 'empty-cell', text: 'ไม่พบหนังสือในเงื่อนไขนี้' })));
+      const ddcLabel = state.selectedDdc ? `ในหมวด ${state.selectedDdc}` : 'ในเงื่อนไขนี้';
+      tbody.append(
+        makeEmptyRow(6, {
+          title: `ไม่พบหนังสือ${ddcLabel}`,
+          sub: 'ลองเปลี่ยนคำค้นหา หรือเพิ่มทะเบียนหนังสือใหม่เข้าคลัง',
+          icon: 'book',
+          actionLabel: state.selectedDdc ? `+ เพิ่มหนังสือในหมวด ${state.selectedDdc}` : '+ เพิ่มหนังสือใหม่',
+          onAction: () => openBookDialog(),
+        })
+      );
       return;
     }
 
     for (const book of state.books) {
+      const actions = el('div', { className: 'action-group' });
+      if (book.status === 'available') {
+        actions.append(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            text: 'ยืม',
+            onClick: async () => {
+              switchTab('loans');
+              await loadLoansTab();
+              $('borrow-book').value = `${book.book_code} — ${book.title} (${book.call_number})`;
+              $('borrow-member').focus();
+            },
+          })
+        );
+      }
+      actions.append(
+        el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'แก้ไข', onClick: () => openBookDialog(book) }),
+        el('button', { type: 'button', className: 'btn btn-danger-outline btn-sm', text: 'ลบ', onClick: () => deleteBook(book) })
+      );
+
       tbody.append(
         el(
           'tr',
@@ -540,16 +648,7 @@ async function loadBooks() {
             el('span', { className: 'cell-sub', text: [book.author, book.publisher, book.publish_year].filter(Boolean).join(' · ') || '-' })
           ),
           el('td', { 'data-label': 'สถานะ' }, makeBadge(book.status, STATUS_LABELS[book.status] || book.status)),
-          el(
-            'td',
-            { 'data-label': 'จัดการ' },
-            el(
-              'div',
-              { className: 'action-group' },
-              el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'แก้ไข', onClick: () => openBookDialog(book) }),
-              el('button', { type: 'button', className: 'btn btn-danger-outline btn-sm', text: 'ลบ', onClick: () => deleteBook(book) })
-            )
-          )
+          el('td', { 'data-label': 'จัดการ' }, actions)
         )
       );
     }
@@ -581,6 +680,7 @@ function openBookDialog(book = null) {
     statusWrap.hidden = false;
     $('book-status').value = book ? book.status : 'available';
   }
+  updateBookSpinePreview();
   $('book-dialog').showModal();
 }
 
@@ -879,6 +979,32 @@ function setupEvents() {
     }
   });
 
+  // Global Command Bar & '/' shortcut
+  $('global-search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = $('global-search').value.trim();
+    state.selectedDdc = '';
+    updateDdcPills();
+    $('book-search').value = q;
+    switchTab('books');
+  });
+
+  $('btn-quick-borrow').addEventListener('click', async () => {
+    switchTab('loans');
+    await loadLoansTab();
+    $('borrow-member').focus();
+  });
+
+  $('btn-quick-add-book').addEventListener('click', () => openBookDialog());
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    $('global-search').focus();
+  });
+
   // Books events
   $('btn-add-book').addEventListener('click', () => openBookDialog());
   $('book-search-form').addEventListener('submit', (e) => { e.preventDefault(); loadBooks(); });
@@ -887,6 +1013,7 @@ function setupEvents() {
 
   $('book-ddc-select').addEventListener('change', (e) => {
     $('book-ddc-code').value = e.target.value;
+    updateBookSpinePreview();
   });
   $('book-ddc-code').addEventListener('input', (e) => {
     const val = e.target.value.trim();
@@ -894,7 +1021,10 @@ function setupEvents() {
       const main = `${val[0]}00`;
       if (state.ddc.some((c) => c.code === main)) $('book-ddc-select').value = main;
     }
+    updateBookSpinePreview();
   });
+  $('book-call-number').addEventListener('input', updateBookSpinePreview);
+  $('book-title').addEventListener('input', updateBookSpinePreview);
 
   $('book-form').addEventListener('submit', async (e) => {
     e.preventDefault();

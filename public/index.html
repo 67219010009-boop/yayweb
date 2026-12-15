@@ -116,6 +116,27 @@
 
     <main id="main-content" class="canvas" tabindex="-1">
       <div class="canvas-inner">
+        <div class="command-bar">
+          <search class="command-search-wrap">
+            <form id="global-search-form" class="command-search">
+              <svg class="icon command-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+              <label for="global-search" class="visually-hidden">ค้นหาหนังสือด่วนทั่วระบบ</label>
+              <input type="search" id="global-search" name="q" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="ค้นหาหนังสือด่วน ชื่อเรื่อง ผู้แต่ง หรือเลขหมู่ดิวอี้...">
+              <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+            </form>
+          </search>
+          <div class="command-actions">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-quick-borrow">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 16V4m0 0-3 3m3-3 3 3M17 8v12m0 0-3-3m3 3 3-3"/></svg>
+              <span>ยืมหนังสือด่วน</span>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-quick-add-book">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span>เพิ่มหนังสือ</span>
+            </button>
+          </div>
+        </div>
+
         <!-- TAB 1: DASHBOARD -->
         <section id="panel-dashboard" class="panel" role="tabpanel" aria-labelledby="tab-btn-dashboard">
           <div class="panel-head">
@@ -128,28 +149,56 @@
 
           <div class="kpi-grid">
             <article class="kpi-card">
-              <span class="kpi-label">หนังสือทั้งหมด</span>
+              <div class="kpi-top">
+                <span class="kpi-label">หนังสือทั้งหมด</span>
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                </span>
+              </div>
               <div class="kpi-row"><strong class="kpi-value mono" id="kpi-total-books">0</strong><span class="kpi-unit">เล่ม</span></div>
+              <span class="kpi-foot" id="kpi-foot-total">สมาชิก 0 คน</span>
             </article>
             <article class="kpi-card kpi-ok">
-              <span class="kpi-label">พร้อมให้ยืม</span>
+              <div class="kpi-top">
+                <span class="kpi-label">พร้อมให้ยืม</span>
+                <span class="kpi-icon kpi-icon-ok" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                </span>
+              </div>
               <div class="kpi-row"><strong class="kpi-value mono" id="kpi-available-books">0</strong><span class="kpi-unit">เล่ม</span></div>
+              <span class="kpi-foot" id="kpi-foot-available">พร้อมหมุนเวียน 0%</span>
             </article>
             <article class="kpi-card kpi-warn">
-              <span class="kpi-label">กำลังถูกยืม</span>
+              <div class="kpi-top">
+                <span class="kpi-label">กำลังถูกยืม</span>
+                <span class="kpi-icon kpi-icon-warn" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                </span>
+              </div>
               <div class="kpi-row"><strong class="kpi-value mono" id="kpi-borrowed-books">0</strong><span class="kpi-unit">เล่ม</span></div>
+              <span class="kpi-foot" id="kpi-foot-borrowed">รายการยืมปัจจุบัน</span>
             </article>
             <article class="kpi-card kpi-danger" id="kpi-card-overdue">
-              <span class="kpi-label">เกินกำหนดคืน</span>
+              <div class="kpi-top">
+                <span class="kpi-label">เกินกำหนดคืน</span>
+                <span class="kpi-icon kpi-icon-danger" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                </span>
+              </div>
               <div class="kpi-row"><strong class="kpi-value mono" id="kpi-overdue-loans">0</strong><span class="kpi-unit">รายการ</span></div>
+              <span class="kpi-foot" id="kpi-foot-overdue">ทุกรายการอยู่ในกำหนด</span>
             </article>
           </div>
 
           <section class="card">
             <div class="card-head">
-              <h3 id="ddc-overview-title">ชั้นหนังสือทศนิยมดิวอี้ (000–900)</h3>
-              <span class="hint">เลือกสันหมวดเพื่อเปิดดูรายการหนังสือในชั้น</span>
+              <div>
+                <h3 id="ddc-overview-title">ชั้นหนังสือทศนิยมดิวอี้ (000–900)</h3>
+                <span class="hint">เลือกสันหมวดเพื่อเปิดดูรายการหนังสือในชั้นนั้นทันที</span>
+              </div>
+              <span class="hint mono" id="ddc-balance-label">10 หมวดหลัก</span>
             </div>
+            <div id="ddc-balance-ribbon" class="balance-ribbon" role="img" aria-label="สัดส่วนหนังสือตามหมวดดิวอี้ 000 ถึง 900"></div>
             <div id="ddc-overview-list" class="spine-shelf"></div>
           </section>
 
@@ -386,6 +435,13 @@
   <!-- DIALOG: ADD / EDIT BOOK -->
   <dialog id="book-dialog" class="modal" aria-labelledby="book-dialog-title">
     <h1 id="book-dialog-title" class="modal-title">เพิ่มหนังสือใหม่</h1>
+    <div id="book-spine-preview" class="spine-preview" data-ddc="000" aria-live="polite">
+      <span class="spine-preview-tag mono" id="spine-preview-call">000</span>
+      <div class="spine-preview-info">
+        <strong id="spine-preview-title">ตัวอย่างป้ายสันหนังสือ</strong>
+        <span class="hint" id="spine-preview-class">000 — คอมพิวเตอร์ ความรู้ทั่วไป และบรรณารักษศาสตร์</span>
+      </div>
+    </div>
     <form id="book-form" class="modal-form">
       <input type="hidden" id="book-id" name="id">
       <div class="form-grid-2">
@@ -404,7 +460,7 @@
         </div>
         <div class="field">
           <label for="book-call-number">เลขเรียกหนังสือ (Call Number)</label>
-          <input type="text" id="book-call-number" name="call_number" autocorrect="off" spellcheck="false" placeholder="เช่น 005.133 ส12พ (เว้นว่างใช้เลขหมู่)">
+          <input type="text" id="book-call-number" name="call_number" autocorrect="off" spellcheck="false" placeholder="เช่น 005.133 ส12พ">
         </div>
       </div>
 
