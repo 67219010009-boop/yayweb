@@ -84,3 +84,49 @@ test('restoreBuffer upgrades legacy 4-table backup with users/sessions and clear
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('restoreBuffer rejects malformed users table, SQLite triggers, and short ADMIN_PASSWORD env', async () => {
+  const { dir, dbPath } = makeTempDbPath();
+  const prevPass = process.env.ADMIN_PASSWORD;
+  try {
+    process.env.ADMIN_PASSWORD = 'short';
+    await assert.rejects(() => initDb(path.join(dir, 'bad-env.db')), /8/);
+    delete process.env.ADMIN_PASSWORD;
+
+    const db = await initDb(dbPath);
+    const SQL = await initSqlJs();
+
+    // Case 1: users table present with wrong columns
+    const badUsers = new SQL.Database();
+    badUsers.run(`
+      CREATE TABLE books (id INTEGER PRIMARY KEY, book_code TEXT, title TEXT, author TEXT, isbn TEXT, ddc_code TEXT, ddc_main TEXT, call_number TEXT, publisher TEXT, publish_year TEXT, status TEXT, created_at TEXT);
+      CREATE TABLE members (id INTEGER PRIMARY KEY, member_code TEXT, name TEXT, department TEXT, phone TEXT, created_at TEXT);
+      CREATE TABLE loans (id INTEGER PRIMARY KEY, book_id INTEGER, member_id INTEGER, borrowed_at TEXT, due_date TEXT, returned_at TEXT, fine_amount INTEGER, notes TEXT);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE users (id INTEGER PRIMARY KEY, role TEXT);
+      INSERT INTO users (id, role) VALUES (1, 'admin');
+    `);
+    await assert.rejects(() => db.restoreBuffer(Buffer.from(badUsers.export())));
+    badUsers.close();
+
+    // Case 2: trigger present in uploaded DB
+    const withTrigger = new SQL.Database();
+    withTrigger.run(`
+      CREATE TABLE books (id INTEGER PRIMARY KEY, book_code TEXT, title TEXT, author TEXT, isbn TEXT, ddc_code TEXT, ddc_main TEXT, call_number TEXT, publisher TEXT, publish_year TEXT, status TEXT, created_at TEXT);
+      CREATE TABLE members (id INTEGER PRIMARY KEY, member_code TEXT, name TEXT, department TEXT, phone TEXT, created_at TEXT);
+      CREATE TABLE loans (id INTEGER PRIMARY KEY, book_id INTEGER, member_id INTEGER, borrowed_at TEXT, due_date TEXT, returned_at TEXT, fine_amount INTEGER, notes TEXT);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TRIGGER evil AFTER INSERT ON settings BEGIN SELECT 1; END;
+    `);
+    await assert.rejects(() => db.restoreBuffer(Buffer.from(withTrigger.export())), /trigger/i);
+    withTrigger.close();
+
+    // Existing live DB still intact
+    assert.equal(db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").n, 1);
+    db.close();
+  } finally {
+    if (prevPass === undefined) delete process.env.ADMIN_PASSWORD;
+    else process.env.ADMIN_PASSWORD = prevPass;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

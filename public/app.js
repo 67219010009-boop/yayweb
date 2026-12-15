@@ -182,10 +182,50 @@ function switchTab(tabName) {
   else if (tabName === 'my-loans') loadMyLoans();
 }
 
+function clearSensitiveDomAndState() {
+  state.ddcCounts = [];
+  state.books = [];
+  state.members = [];
+  state.loans = [];
+  state.cachedMembers = [];
+  state.cachedAvailableBooks = [];
+  state.selectedDdc = '';
+  state.loanStatus = 'active';
+
+  for (const id of [
+    'overdue-tbody',
+    'loans-tbody',
+    'books-tbody',
+    'members-tbody',
+    'my-loans-tbody',
+    'history-tbody',
+    'ddc-overview-list',
+    'ddc-balance-ribbon',
+    'members-datalist',
+    'available-books-datalist',
+  ]) {
+    const node = $(id);
+    if (node) node.replaceChildren();
+  }
+  for (const id of ['borrow-form', 'return-form', 'book-form', 'member-form', 'password-form', 'settings-form']) {
+    const form = $(id);
+    if (form) form.reset();
+  }
+  for (const id of ['book-search', 'loan-search', 'member-search', 'global-search']) {
+    const input = $(id);
+    if (input) input.value = '';
+  }
+  if ($('book-status-filter')) $('book-status-filter').value = '';
+  if ($('return-summary')) $('return-summary').textContent = '';
+  if ($('history-dialog-title')) $('history-dialog-title').textContent = 'ประวัติการยืม-คืน';
+}
+
 async function applyAuthView(user) {
   state.user = user;
   const authScreen = $('auth-screen');
   const appShell = $('app-shell');
+
+  clearSensitiveDomAndState();
 
   if (!user) {
     for (const d of document.querySelectorAll('dialog[open]')) d.close();

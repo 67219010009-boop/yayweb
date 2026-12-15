@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const initSqlJs = require('sql.js');
-const { hashPassword } = require('./auth');
+const { hashPassword, validateUsername, validatePassword } = require('./auth');
 
 const SQLITE_HEADER = 'SQLite format 3\0';
 const REQUIRED_SCHEMA = {
@@ -11,6 +11,10 @@ const REQUIRED_SCHEMA = {
   members: ['id', 'member_code', 'name', 'department', 'phone', 'created_at'],
   loans: ['id', 'book_id', 'member_id', 'borrowed_at', 'due_date', 'returned_at', 'fine_amount', 'notes'],
   settings: ['key', 'value'],
+};
+const OPTIONAL_AUTH_SCHEMA = {
+  users: ['id', 'username', 'password_hash', 'role', 'member_id', 'created_at'],
+  sessions: ['token_hash', 'user_id', 'expires_at', 'created_at'],
 };
 
 const SCHEMA_SQL = `
@@ -110,14 +114,35 @@ async function initDb(dbPath = path.join(__dirname, 'data', 'library.db')) {
       stmt.free();
     }
     if (count === 0) {
-      const adminUser = (process.env.ADMIN_USER || 'admin').trim().toLowerCase() || 'admin';
-      const adminPass = process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.length >= 8
-        ? process.env.ADMIN_PASSWORD
-        : 'admin1234';
+      let adminUser = 'admin';
+      if (process.env.ADMIN_USER !== undefined && process.env.ADMIN_USER !== '') {
+        const uCheck = validateUsername(process.env.ADMIN_USER);
+        if (!uCheck.ok) throw new Error(`ADMIN_USER ไม่ถูกต้อง: ${uCheck.error}`);
+        adminUser = uCheck.normalized;
+      }
+      let adminPass = 'admin1234';
+      if (process.env.ADMIN_PASSWORD !== undefined && process.env.ADMIN_PASSWORD !== '') {
+        const pCheck = validatePassword(process.env.ADMIN_PASSWORD);
+        if (!pCheck.ok) throw new Error(`ADMIN_PASSWORD ไม่ถูกต้อง: ${pCheck.error}`);
+        adminPass = process.env.ADMIN_PASSWORD;
+      }
+
       target.run(
         "INSERT OR IGNORE INTO users (username, password_hash, role, member_id, created_at) VALUES (?, ?, 'admin', NULL, ?);",
         [adminUser, hashPassword(adminPass), new Date().toISOString()]
       );
+
+      // Verify an admin row actually exists (guards against username collision with a member row)
+      const verifyStmt = target.prepare("SELECT COUNT(*) FROM users WHERE role = 'admin';");
+      let finalCount = 0;
+      try {
+        if (verifyStmt.step()) finalCount = Number(verifyStmt.get()[0] || 0);
+      } finally {
+        verifyStmt.free();
+      }
+      if (finalCount === 0) {
+        throw new Error(`ไม่สามารถสร้างบัญชีแอดมิน "${adminUser}" ได้ เนื่องจากชื่อผู้ใช้ซ้ำกับสมาชิกที่มีอยู่แล้ว`);
+      }
       return true;
     }
     return false;
@@ -206,6 +231,16 @@ async function initDb(dbPath = path.join(__dirname, 'data', 'library.db')) {
         throw new Error('ไฟล์ฐานข้อมูลเสียหาย (integrity check ไม่ผ่าน)');
       }
 
+      // Reject SQLite triggers before running any DML on candidate DB
+      const trigStmt = candidate.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger';");
+      try {
+        if (trigStmt.step()) {
+          throw new Error('ไฟล์ฐานข้อมูลมี SQLite trigger ที่ไม่ได้รับอนุญาต');
+        }
+      } finally {
+        trigStmt.free();
+      }
+
       const tblStmt = candidate.prepare("SELECT name FROM sqlite_master WHERE type = 'table';");
       const tables = new Set();
       try {
@@ -229,6 +264,33 @@ async function initDb(dbPath = path.join(__dirname, 'data', 'library.db')) {
             throw new Error(`โครงสร้างตาราง ${tableName} ไม่ตรงกับระบบ (ขาดคอลัมน์ ${col})`);
           }
         }
+      }
+
+      // If auth tables already exist in backup, validate their columns strictly too
+      for (const [tableName, requiredCols] of Object.entries(OPTIONAL_AUTH_SCHEMA)) {
+        if (!tables.has(tableName)) continue;
+        const colStmt = candidate.prepare(`PRAGMA table_info(${tableName});`);
+        const cols = new Set();
+        try {
+          while (colStmt.step()) cols.add(String(colStmt.get()[1]));
+        } finally {
+          colStmt.free();
+        }
+        for (const col of requiredCols) {
+          if (!cols.has(col)) {
+            throw new Error(`โครงสร้างตาราง ${tableName} ไม่ตรงกับระบบ (ขาดคอลัมน์ ${col})`);
+          }
+        }
+      }
+
+      // Verify foreign key integrity before accepting backup
+      const fkStmt = candidate.prepare('PRAGMA foreign_key_check;');
+      try {
+        if (fkStmt.step()) {
+          throw new Error('ไฟล์ฐานข้อมูลมีความสัมพันธ์ตาราง (foreign key) ไม่สมบูรณ์');
+        }
+      } finally {
+        fkStmt.free();
       }
 
       // Validate candidate is usable, upgrade auth tables if restoring a legacy backup, and clear stale sessions

@@ -6,28 +6,58 @@ const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
 const KEY_LEN = 64;
 const USERNAME_RE = /^[a-z0-9._-]{3,40}$/;
 
+function scryptAsync(password, salt) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, KEY_LEN, SCRYPT_PARAMS, (err, buf) => {
+      if (err) reject(err);
+      else resolve(buf);
+    });
+  });
+}
+
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, KEY_LEN, SCRYPT_PARAMS).toString('hex');
   return `scrypt$${salt}$${derived}`;
 }
 
-function verifyPassword(password, storedHash) {
-  if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
+async function hashPasswordAsync(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = (await scryptAsync(password, salt)).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function parseStoredHash(storedHash) {
+  if (typeof storedHash !== 'string') return null;
   const parts = storedHash.split('$');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return null;
   const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
+  if (!salt || !expectedHex) return null;
   const expectedBuf = Buffer.from(expectedHex, 'hex');
-  if (expectedBuf.length !== KEY_LEN) return false;
-  const derivedBuf = crypto.scryptSync(password, salt, KEY_LEN, SCRYPT_PARAMS);
-  return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+  if (expectedBuf.length !== KEY_LEN) return null;
+  return { salt, expectedBuf };
+}
+
+function verifyPassword(password, storedHash) {
+  if (typeof password !== 'string') return false;
+  const parsed = parseStoredHash(storedHash);
+  if (!parsed) return false;
+  const derivedBuf = crypto.scryptSync(password, parsed.salt, KEY_LEN, SCRYPT_PARAMS);
+  return crypto.timingSafeEqual(derivedBuf, parsed.expectedBuf);
+}
+
+async function verifyPasswordAsync(password, storedHash) {
+  if (typeof password !== 'string') return false;
+  const parsed = parseStoredHash(storedHash);
+  if (!parsed) return false;
+  const derivedBuf = await scryptAsync(password, parsed.salt);
+  return crypto.timingSafeEqual(derivedBuf, parsed.expectedBuf);
 }
 
 // Constant-time dummy check used when username does not exist to avoid timing enumeration.
 const DUMMY_HASH = hashPassword('dummy-timing-guard-password');
-function dummyVerify(password) {
-  verifyPassword(typeof password === 'string' ? password : '', DUMMY_HASH);
+async function dummyVerifyAsync(password) {
+  await verifyPasswordAsync(typeof password === 'string' ? password : '', DUMMY_HASH);
 }
 
 function validateUsername(raw) {
@@ -61,8 +91,10 @@ function hashSessionToken(token) {
 
 module.exports = {
   hashPassword,
+  hashPasswordAsync,
   verifyPassword,
-  dummyVerify,
+  verifyPasswordAsync,
+  dummyVerifyAsync,
   validateUsername,
   validatePassword,
   generateSessionToken,

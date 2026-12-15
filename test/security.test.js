@@ -196,6 +196,29 @@ test('Cross-origin CSRF rejected, login rate-limited, and password change revoke
     });
     assert.equal(csrfFetchSite.status, 403);
 
+    // same-site (e.g. sibling port/subdomain) and mismatched Referer also rejected
+    const csrfSameSite = await admin1.req('/api/books', {
+      method: 'POST',
+      headers: { 'Sec-Fetch-Site': 'same-site' },
+      body: { book_code: 'BK-CSRF3', title: 'Bad', ddc_code: '000' },
+    });
+    assert.equal(csrfSameSite.status, 403);
+
+    const csrfReferer = await admin1.req('/api/books', {
+      method: 'POST',
+      headers: { Referer: 'https://evil.example/attack' },
+      body: { book_code: 'BK-CSRF4', title: 'Bad', ddc_code: '000' },
+    });
+    assert.equal(csrfReferer.status, 403);
+
+    // Restore rejects text/plain simple-request MIME type
+    const badMimeRestore = await admin1.req('/api/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: Buffer.from('not-octet-stream'),
+    });
+    assert.equal(badMimeRestore.status, 400);
+
     // Change password revokes admin2's session while keeping admin1 valid
     const chg = await admin1.req('/api/auth/change-password', {
       method: 'POST',
@@ -205,15 +228,28 @@ test('Cross-origin CSRF rejected, login rate-limited, and password change revoke
     assert.equal((await admin1.req('/api/auth/me')).data.user.username, 'admin');
     assert.equal((await admin2.req('/api/auth/me')).data.user, null);
 
-    // Brute-force rate limit triggers 429 after 3 failed attempts
+    // Self-registered member login MUST NOT clear failed login counter for admin (rate-limiter bypass fix)
     const attacker = ctx.client();
+    assert.equal(
+      (await attacker.req('/api/auth/register', { method: 'POST', body: { username: 'eve', password: 'Password123', name: 'Eve' } })).status,
+      201
+    );
     for (let i = 0; i < 3; i++) {
       const r = await attacker.req('/api/auth/login', { method: 'POST', body: { username: 'admin', password: 'wrongpassword' } });
       assert.equal(r.status, 401);
+      // Attacker logs into their own account after each failed admin guess
+      assert.equal(
+        (await attacker.req('/api/auth/login', { method: 'POST', body: { username: 'eve', password: 'Password123' } })).status,
+        200
+      );
     }
     const blocked = await attacker.req('/api/auth/login', { method: 'POST', body: { username: 'admin', password: 'wrongpassword' } });
     assert.equal(blocked.status, 429);
     assert.ok(blocked.headers.get('retry-after'));
+
+    // Login page HTML must NOT advertise hardcoded default admin password
+    const html = (await (await fetch(`${ctx.baseUrl}/`)).text());
+    assert.equal(html.includes('admin1234'), false, 'Default password must not be hardcoded in public HTML');
   } finally {
     await ctx.cleanup();
   }

@@ -5,9 +5,9 @@ const express = require('express');
 const { DDC_CLASSES, validateDdc, getDdcName } = require('./ddc');
 const { initDb } = require('./db');
 const {
-  hashPassword,
-  verifyPassword,
-  dummyVerify,
+  hashPasswordAsync,
+  verifyPasswordAsync,
+  dummyVerifyAsync,
   validateUsername,
   validatePassword,
   generateSessionToken,
@@ -53,8 +53,8 @@ function diffDays(laterIso, earlierIso) {
 }
 
 function parseId(raw) {
-  const n = Number(raw);
-  return Number.isInteger(n) && n > 0 ? n : null;
+  const n = parseStrictInt(raw);
+  return n !== null && n > 0 ? n : null;
 }
 
 function parseStrictInt(raw) {
@@ -92,7 +92,7 @@ function parseCookie(cookieHeader, name) {
 }
 
 function isHttpsRequest(req) {
-  return Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
+  return Boolean(req.secure);
 }
 
 function setSessionCookie(res, req, token) {
@@ -126,15 +126,16 @@ function nextMemberCode(db) {
   const rows = db.all("SELECT member_code FROM members WHERE member_code LIKE 'M-%'");
   let maxNum = 0;
   for (const r of rows) {
-    const m = /^M-(\d+)$/i.exec(r.member_code);
+    const m = /^M-(\d{1,9})$/i.exec(r.member_code);
     if (m) maxNum = Math.max(maxNum, Number.parseInt(m[1], 10));
   }
   let candidateNum = maxNum + 1;
-  while (true) {
+  while (candidateNum <= 999999999) {
     const code = `M-${String(candidateNum).padStart(4, '0')}`;
     if (!db.get('SELECT id FROM members WHERE member_code = ?', [code])) return code;
     candidateNum += 1;
   }
+  return `M-${Date.now()}`;
 }
 
 function loadUserById(db, userId) {
@@ -159,13 +160,18 @@ function loadUserById(db, userId) {
   };
 }
 
-function createRateLimiter(maxAttempts, windowMs) {
+function createRateLimiter(maxAttempts, windowMs, maxEntries = 2000) {
   const buckets = new Map();
 
-  function prune(now) {
-    if (buckets.size < 1000) return;
+  function evictIfNeeded(now) {
+    if (buckets.size < maxEntries) return;
     for (const [key, entry] of buckets) {
       if (entry.resetAt <= now) buckets.delete(key);
+    }
+    while (buckets.size >= maxEntries) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      buckets.delete(oldestKey);
     }
   }
 
@@ -181,7 +187,7 @@ function createRateLimiter(maxAttempts, windowMs) {
     },
     recordFailure(key) {
       const now = Date.now();
-      prune(now);
+      evictIfNeeded(now);
       const entry = buckets.get(key);
       if (!entry || entry.resetAt <= now) {
         buckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -198,9 +204,15 @@ function createRateLimiter(maxAttempts, windowMs) {
 function createApp(db, options = {}) {
   const app = express();
   app.disable('x-powered-by');
+  if (process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true') {
+    app.set('trust proxy', 1);
+  }
 
-  const loginLimiter = createRateLimiter(options.rateLimitMax || 10, options.rateLimitWindowMs || 15 * 60 * 1000);
-  const registerLimiter = createRateLimiter(options.registerRateLimitMax || 15, options.rateLimitWindowMs || 15 * 60 * 1000);
+  const maxLoginAttempts = options.rateLimitMax || 10;
+  const windowMs = options.rateLimitWindowMs || 15 * 60 * 1000;
+  const loginAccountLimiter = createRateLimiter(maxLoginAttempts, windowMs);
+  const loginIpSprayLimiter = createRateLimiter(maxLoginAttempts * 3, windowMs);
+  const registerLimiter = createRateLimiter(options.registerRateLimitMax || 15, windowMs);
 
   // Security headers on every response
   app.use((req, res, next) => {
@@ -222,8 +234,8 @@ function createApp(db, options = {}) {
   app.use('/api', (req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
     const fetchSite = req.headers['sec-fetch-site'];
-    if (fetchSite && fetchSite === 'cross-site') {
-      return res.status(403).json({ error: 'ไม่อนุญาตให้ส่งคำขอข้ามโดเมน (CSRF blocked)' });
+    if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+      return res.status(403).json({ error: 'ไม่อนุญาตให้ส่งคำขอข้ามแหล่งที่มา (CSRF blocked)' });
     }
     const origin = req.headers.origin;
     if (origin) {
@@ -235,6 +247,15 @@ function createApp(db, options = {}) {
       } catch (_) {
         return res.status(403).json({ error: 'Origin header ไม่ถูกต้อง' });
       }
+    } else if (req.headers.referer) {
+      try {
+        const parsedRef = new URL(req.headers.referer);
+        if (parsedRef.host !== req.headers.host) {
+          return res.status(403).json({ error: 'Referer ไม่ตรงกับเซิร์ฟเวอร์ (CSRF blocked)' });
+        }
+      } catch (_) {
+        return res.status(403).json({ error: 'Referer header ไม่ถูกต้อง' });
+      }
     }
     return next();
   });
@@ -242,7 +263,7 @@ function createApp(db, options = {}) {
   app.use(express.json({ limit: '1mb' }));
   app.use(express.static(path.join(__dirname, 'public')));
 
-  // Attach authenticated user from HttpOnly session cookie
+  // Attach authenticated user from HttpOnly session cookie (read-only; no sync disk write on GET)
   app.use('/api', (req, _res, next) => {
     req.user = null;
     req.sessionTokenHash = null;
@@ -251,10 +272,7 @@ function createApp(db, options = {}) {
 
     const tokenHash = hashSessionToken(rawToken);
     const session = db.get('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?', [tokenHash]);
-    if (!session) return next();
-
-    if (session.expires_at <= new Date().toISOString()) {
-      db.run('DELETE FROM sessions WHERE token_hash = ?', [tokenHash]);
+    if (!session || session.expires_at <= new Date().toISOString()) {
       return next();
     }
 
@@ -304,97 +322,118 @@ function createApp(db, options = {}) {
     res.json({ user: req.user });
   });
 
-  app.post('/api/auth/login', (req, res) => {
-    const ipKey = req.ip || req.socket?.remoteAddress || 'unknown';
-    const limitState = loginLimiter.check(ipKey);
-    if (!limitState.allowed) {
-      res.setHeader('Retry-After', String(limitState.retryAfterSec));
-      return res.status(429).json({ error: 'ลองเข้าสู่ระบบผิดหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่' });
-    }
+  app.post('/api/auth/login', async (req, res, next) => {
+    try {
+      const ipKey = req.ip || req.socket?.remoteAddress || 'unknown';
+      const username = cleanStr(req.body?.username, 60).toLowerCase();
+      const accountKey = `${ipKey}:${username || '_'}`;
 
-    const username = cleanStr(req.body?.username, 60).toLowerCase();
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    if (!username || !password || password.length > 128) {
-      loginLimiter.recordFailure(ipKey);
-      return res.status(400).json({ error: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน' });
-    }
+      const ipCheck = loginIpSprayLimiter.check(ipKey);
+      const acctCheck = loginAccountLimiter.check(accountKey);
+      if (!ipCheck.allowed || !acctCheck.allowed) {
+        const retry = Math.max(ipCheck.retryAfterSec, acctCheck.retryAfterSec);
+        res.setHeader('Retry-After', String(retry));
+        return res.status(429).json({ error: 'ลองเข้าสู่ระบบผิดหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่' });
+      }
 
-    const userRow = db.get('SELECT id, password_hash FROM users WHERE username = ?', [username]);
-    if (!userRow) {
-      dummyVerify(password);
-      loginLimiter.recordFailure(ipKey);
-      return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
-    }
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!username || !password || password.length > 128) {
+        loginAccountLimiter.recordFailure(accountKey);
+        loginIpSprayLimiter.recordFailure(ipKey);
+        return res.status(400).json({ error: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน' });
+      }
 
-    if (!verifyPassword(password, userRow.password_hash)) {
-      loginLimiter.recordFailure(ipKey);
-      return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
-    }
+      const userRow = db.get('SELECT id, password_hash FROM users WHERE username = ?', [username]);
+      if (!userRow) {
+        await dummyVerifyAsync(password);
+        loginAccountLimiter.recordFailure(accountKey);
+        loginIpSprayLimiter.recordFailure(ipKey);
+        return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
+      }
 
-    loginLimiter.clear(ipKey);
-    // Revoke any previous session cookie held by this client before minting a fresh one
-    if (req.sessionTokenHash) {
-      db.run('DELETE FROM sessions WHERE token_hash = ?', [req.sessionTokenHash]);
+      const valid = await verifyPasswordAsync(password, userRow.password_hash);
+      if (!valid) {
+        loginAccountLimiter.recordFailure(accountKey);
+        loginIpSprayLimiter.recordFailure(ipKey);
+        return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
+      }
+
+      // Only clear the specific account bucket — never clear the IP spray bucket
+      loginAccountLimiter.clear(accountKey);
+      db.transaction(() => {
+        if (req.sessionTokenHash) {
+          db.run('DELETE FROM sessions WHERE token_hash = ?', [req.sessionTokenHash]);
+        }
+        db.run('DELETE FROM sessions WHERE expires_at <= ?', [new Date().toISOString()]);
+        issueSession(req, res, userRow.id);
+      });
+      return res.json({ user: loadUserById(db, userRow.id) });
+    } catch (err) {
+      return next(err);
     }
-    issueSession(req, res, userRow.id);
-    return res.json({ user: loadUserById(db, userRow.id) });
   });
 
-  app.post('/api/auth/register', (req, res) => {
-    const ipKey = req.ip || req.socket?.remoteAddress || 'unknown';
-    const limitState = registerLimiter.check(ipKey);
-    if (!limitState.allowed) {
-      res.setHeader('Retry-After', String(limitState.retryAfterSec));
-      return res.status(429).json({ error: 'มีการสมัครสมาชิกถี่เกินไป กรุณารอสักครู่แล้วลองใหม่' });
-    }
-
-    const uCheck = validateUsername(req.body?.username);
-    if (!uCheck.ok) return res.status(400).json({ error: uCheck.error });
-
-    const pCheck = validatePassword(req.body?.password);
-    if (!pCheck.ok) return res.status(400).json({ error: pCheck.error });
-
-    const name = cleanStr(req.body?.name, 200);
-    const department = cleanStr(req.body?.department, 120);
-    const phone = cleanStr(req.body?.phone, 40);
-    if (!name) return res.status(400).json({ error: 'กรุณาระบุชื่อ-สกุล' });
-
-    const passwordHash = hashPassword(req.body.password);
-    const nowIso = new Date().toISOString();
-
-    let createdUserId;
+  app.post('/api/auth/register', async (req, res, next) => {
     try {
-      createdUserId = db.transaction(() => {
-        if (db.get('SELECT id FROM users WHERE username = ?', [uCheck.normalized])) {
-          const err = new Error(`ชื่อผู้ใช้ "${uCheck.normalized}" ถูกใช้งานแล้ว`);
-          err.statusCode = 409;
-          throw err;
-        }
-        const memberCode = nextMemberCode(db);
-        const memberInfo = db.run(
-          'INSERT INTO members (member_code, name, department, phone, created_at) VALUES (?, ?, ?, ?, ?)',
-          [memberCode, name, department, phone, nowIso]
-        );
-        // Role is always hardcoded to 'member' — never accept role from request body.
-        const userInfo = db.run(
-          "INSERT INTO users (username, password_hash, role, member_id, created_at) VALUES (?, ?, 'member', ?, ?)",
-          [uCheck.normalized, passwordHash, memberInfo.lastInsertRowid, nowIso]
-        );
-        return userInfo.lastInsertRowid;
-      });
-    } catch (err) {
-      registerLimiter.recordFailure(ipKey);
-      if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
-      if (isUniqueError(err)) return res.status(409).json({ error: `ชื่อผู้ใช้ "${uCheck.normalized}" ถูกใช้งานแล้ว` });
-      throw err;
-    }
+      const ipKey = req.ip || req.socket?.remoteAddress || 'unknown';
+      const limitState = registerLimiter.check(ipKey);
+      if (!limitState.allowed) {
+        res.setHeader('Retry-After', String(limitState.retryAfterSec));
+        return res.status(429).json({ error: 'มีการสมัครสมาชิกถี่เกินไป กรุณารอสักครู่แล้วลองใหม่' });
+      }
 
-    registerLimiter.recordFailure(ipKey);
-    if (req.sessionTokenHash) {
-      db.run('DELETE FROM sessions WHERE token_hash = ?', [req.sessionTokenHash]);
+      const uCheck = validateUsername(req.body?.username);
+      if (!uCheck.ok) return res.status(400).json({ error: uCheck.error });
+
+      const pCheck = validatePassword(req.body?.password);
+      if (!pCheck.ok) return res.status(400).json({ error: pCheck.error });
+
+      const name = cleanStr(req.body?.name, 200);
+      const department = cleanStr(req.body?.department, 120);
+      const phone = cleanStr(req.body?.phone, 40);
+      if (!name) return res.status(400).json({ error: 'กรุณาระบุชื่อ-สกุล' });
+
+      const passwordHash = await hashPasswordAsync(req.body.password);
+      const nowIso = new Date().toISOString();
+
+      let createdUserId;
+      try {
+        createdUserId = db.transaction(() => {
+          if (db.get('SELECT id FROM users WHERE username = ?', [uCheck.normalized])) {
+            const err = new Error(`ชื่อผู้ใช้ "${uCheck.normalized}" ถูกใช้งานแล้ว`);
+            err.statusCode = 409;
+            throw err;
+          }
+          const memberCode = nextMemberCode(db);
+          const memberInfo = db.run(
+            'INSERT INTO members (member_code, name, department, phone, created_at) VALUES (?, ?, ?, ?, ?)',
+            [memberCode, name, department, phone, nowIso]
+          );
+          // Role is always hardcoded to 'member' — never accept role from request body.
+          const userInfo = db.run(
+            "INSERT INTO users (username, password_hash, role, member_id, created_at) VALUES (?, ?, 'member', ?, ?)",
+            [uCheck.normalized, passwordHash, memberInfo.lastInsertRowid, nowIso]
+          );
+          return userInfo.lastInsertRowid;
+        });
+      } catch (err) {
+        registerLimiter.recordFailure(ipKey);
+        if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+        if (isUniqueError(err)) return res.status(409).json({ error: `ชื่อผู้ใช้ "${uCheck.normalized}" ถูกใช้งานแล้ว` });
+        throw err;
+      }
+
+      registerLimiter.recordFailure(ipKey);
+      db.transaction(() => {
+        if (req.sessionTokenHash) {
+          db.run('DELETE FROM sessions WHERE token_hash = ?', [req.sessionTokenHash]);
+        }
+        issueSession(req, res, createdUserId);
+      });
+      return res.status(201).json({ user: loadUserById(db, createdUserId) });
+    } catch (err) {
+      return next(err);
     }
-    issueSession(req, res, createdUserId);
-    return res.status(201).json({ user: loadUserById(db, createdUserId) });
   });
 
   app.post('/api/auth/logout', (req, res) => {
@@ -405,24 +444,42 @@ function createApp(db, options = {}) {
     return res.json({ ok: true });
   });
 
-  app.post('/api/auth/change-password', requireAuth, (req, res) => {
-    const currentPassword = typeof req.body?.current_password === 'string' ? req.body.current_password : '';
-    const newPassword = typeof req.body?.new_password === 'string' ? req.body.new_password : '';
+  app.post('/api/auth/change-password', requireAuth, async (req, res, next) => {
+    try {
+      const ipKey = req.ip || req.socket?.remoteAddress || 'unknown';
+      const accountKey = `${ipKey}:${req.user.username}`;
+      const acctCheck = loginAccountLimiter.check(accountKey);
+      if (!acctCheck.allowed) {
+        res.setHeader('Retry-After', String(acctCheck.retryAfterSec));
+        return res.status(429).json({ error: 'ลองยืนยันรหัสผ่านผิดหลายครั้งเกินไป กรุณารอสักครู่' });
+      }
 
-    const pCheck = validatePassword(newPassword);
-    if (!pCheck.ok) return res.status(400).json({ error: pCheck.error });
+      const currentPassword = typeof req.body?.current_password === 'string' ? req.body.current_password : '';
+      const newPassword = typeof req.body?.new_password === 'string' ? req.body.new_password : '';
 
-    const userRow = db.get('SELECT id, password_hash FROM users WHERE id = ?', [req.user.id]);
-    if (!userRow || !verifyPassword(currentPassword, userRow.password_hash)) {
-      return res.status(401).json({ error: 'รหัสผ่านปัจจุบันไม่ถูกต้อง' });
+      if (!currentPassword || currentPassword.length > 128) {
+        return res.status(400).json({ error: 'กรุณากรอกรหัสผ่านปัจจุบัน' });
+      }
+      const pCheck = validatePassword(newPassword);
+      if (!pCheck.ok) return res.status(400).json({ error: pCheck.error });
+
+      const userRow = db.get('SELECT id, password_hash FROM users WHERE id = ?', [req.user.id]);
+      if (!userRow || !(await verifyPasswordAsync(currentPassword, userRow.password_hash))) {
+        loginAccountLimiter.recordFailure(accountKey);
+        return res.status(401).json({ error: 'รหัสผ่านปัจจุบันไม่ถูกต้อง' });
+      }
+
+      loginAccountLimiter.clear(accountKey);
+      const nextHash = await hashPasswordAsync(newPassword);
+      db.transaction(() => {
+        db.run('UPDATE users SET password_hash = ? WHERE id = ?', [nextHash, req.user.id]);
+        db.run('DELETE FROM sessions WHERE user_id = ?', [req.user.id]);
+        issueSession(req, res, req.user.id);
+      });
+      return res.json({ ok: true, message: 'เปลี่ยนรหัสผ่านเรียบร้อยแล้ว' });
+    } catch (err) {
+      return next(err);
     }
-
-    const nextHash = hashPassword(newPassword);
-    db.transaction(() => {
-      db.run('UPDATE users SET password_hash = ? WHERE id = ?', [nextHash, req.user.id]);
-      db.run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', [req.user.id, req.sessionTokenHash]);
-    });
-    return res.json({ ok: true, message: 'เปลี่ยนรหัสผ่านเรียบร้อยแล้ว' });
   });
 
   // --- Member Self-Service Read-Only Loans (Option 2) ---
@@ -988,7 +1045,7 @@ function createApp(db, options = {}) {
     res.send(buf);
   });
 
-  app.post('/api/restore', requireAdmin, express.raw({ type: '*/*', limit: '20mb' }), async (req, res) => {
+  app.post('/api/restore', requireAdmin, express.raw({ type: 'application/octet-stream', limit: '20mb' }), async (req, res) => {
     try {
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
         return res.status(400).json({ error: 'ไม่พบข้อมูลไฟล์สำรองที่อัปโหลด' });
