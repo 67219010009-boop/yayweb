@@ -4,10 +4,21 @@ const path = require('node:path');
 const express = require('express');
 const { DDC_CLASSES, validateDdc, getDdcName } = require('./ddc');
 const { initDb } = require('./db');
+const {
+  hashPassword,
+  verifyPassword,
+  dummyVerify,
+  validateUsername,
+  validatePassword,
+  generateSessionToken,
+  hashSessionToken,
+} = require('./auth');
 
 const CREATE_BOOK_STATUSES = new Set(['available', 'damaged', 'lost']);
 const RETURN_BOOK_STATUSES = new Set(['available', 'damaged', 'lost']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SESSION_COOKIE = 'moji_sid';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function todayIso() {
   const now = new Date();
@@ -59,8 +70,47 @@ function cleanStr(val, maxLen = 300) {
   return typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
 }
 
+function escapeLike(str) {
+  return str.replace(/[\\%_]/g, '\\$&');
+}
+
 function isUniqueError(err) {
   return err && typeof err.message === 'string' && err.message.includes('UNIQUE constraint failed');
+}
+
+function parseCookie(cookieHeader, name) {
+  if (typeof cookieHeader !== 'string' || !cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      return part.slice(idx + 1).trim();
+    }
+  }
+  return null;
+}
+
+function isHttpsRequest(req) {
+  return Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
+}
+
+function setSessionCookie(res, req, token) {
+  const parts = [
+    `${SESSION_COOKIE}=${token}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+  ];
+  if (isHttpsRequest(req)) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(res, req) {
+  const parts = [`${SESSION_COOKIE}=`, 'HttpOnly', 'SameSite=Lax', 'Path=/', 'Max-Age=0'];
+  if (isHttpsRequest(req)) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
 function getSettings(db) {
@@ -72,21 +122,360 @@ function getSettings(db) {
   };
 }
 
-function createApp(db) {
+function nextMemberCode(db) {
+  const rows = db.all("SELECT member_code FROM members WHERE member_code LIKE 'M-%'");
+  let maxNum = 0;
+  for (const r of rows) {
+    const m = /^M-(\d+)$/i.exec(r.member_code);
+    if (m) maxNum = Math.max(maxNum, Number.parseInt(m[1], 10));
+  }
+  let candidateNum = maxNum + 1;
+  while (true) {
+    const code = `M-${String(candidateNum).padStart(4, '0')}`;
+    if (!db.get('SELECT id FROM members WHERE member_code = ?', [code])) return code;
+    candidateNum += 1;
+  }
+}
+
+function loadUserById(db, userId) {
+  const row = db.get(
+    `SELECT u.id, u.username, u.role, u.member_id,
+            m.member_code, m.name, m.department, m.phone
+     FROM users u
+     LEFT JOIN members m ON m.id = u.member_id
+     WHERE u.id = ?`,
+    [userId]
+  );
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    role: row.role,
+    member_id: row.member_id || null,
+    member_code: row.member_code || null,
+    name: row.role === 'admin' ? 'บรรณารักษ์ (แอดมิน)' : (row.name || row.username),
+    department: row.department || '',
+    phone: row.phone || '',
+  };
+}
+
+function createRateLimiter(maxAttempts, windowMs) {
+  const buckets = new Map();
+
+  function prune(now) {
+    if (buckets.size < 1000) return;
+    for (const [key, entry] of buckets) {
+      if (entry.resetAt <= now) buckets.delete(key);
+    }
+  }
+
+  return {
+    check(key) {
+      const now = Date.now();
+      const entry = buckets.get(key);
+      if (!entry || entry.resetAt <= now) return { allowed: true, retryAfterSec: 0 };
+      if (entry.count >= maxAttempts) {
+        return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+      }
+      return { allowed: true, retryAfterSec: 0 };
+    },
+    recordFailure(key) {
+      const now = Date.now();
+      prune(now);
+      const entry = buckets.get(key);
+      if (!entry || entry.resetAt <= now) {
+        buckets.set(key, { count: 1, resetAt: now + windowMs });
+      } else {
+        entry.count += 1;
+      }
+    },
+    clear(key) {
+      buckets.delete(key);
+    },
+  };
+}
+
+function createApp(db, options = {}) {
   const app = express();
   app.disable('x-powered-by');
+
+  const loginLimiter = createRateLimiter(options.rateLimitMax || 10, options.rateLimitWindowMs || 15 * 60 * 1000);
+  const registerLimiter = createRateLimiter(options.registerRateLimitMax || 15, options.rateLimitWindowMs || 15 * 60 * 1000);
+
+  // Security headers on every response
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+    );
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
+
+  // Cross-origin CSRF guard for all mutating API requests
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    const fetchSite = req.headers['sec-fetch-site'];
+    if (fetchSite && fetchSite === 'cross-site') {
+      return res.status(403).json({ error: 'ไม่อนุญาตให้ส่งคำขอข้ามโดเมน (CSRF blocked)' });
+    }
+    const origin = req.headers.origin;
+    if (origin) {
+      try {
+        const parsed = new URL(origin);
+        if (parsed.host !== req.headers.host) {
+          return res.status(403).json({ error: 'แหล่งที่มาของคำขอไม่ตรงกับเซิร์ฟเวอร์ (CSRF blocked)' });
+        }
+      } catch (_) {
+        return res.status(403).json({ error: 'Origin header ไม่ถูกต้อง' });
+      }
+    }
+    return next();
+  });
+
   app.use(express.json({ limit: '1mb' }));
   app.use(express.static(path.join(__dirname, 'public')));
 
+  // Attach authenticated user from HttpOnly session cookie
+  app.use('/api', (req, _res, next) => {
+    req.user = null;
+    req.sessionTokenHash = null;
+    const rawToken = parseCookie(req.headers.cookie, SESSION_COOKIE);
+    if (!rawToken) return next();
+
+    const tokenHash = hashSessionToken(rawToken);
+    const session = db.get('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?', [tokenHash]);
+    if (!session) return next();
+
+    if (session.expires_at <= new Date().toISOString()) {
+      db.run('DELETE FROM sessions WHERE token_hash = ?', [tokenHash]);
+      return next();
+    }
+
+    const user = loadUserById(db, session.user_id);
+    if (user) {
+      req.user = user;
+      req.sessionTokenHash = tokenHash;
+    }
+    return next();
+  });
+
+  function requireAuth(req, res, next) {
+    if (!req.user) {
+      return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนใช้งาน' });
+    }
+    return next();
+  }
+
+  function requireAdmin(req, res, next) {
+    if (!req.user) {
+      return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนใช้งาน' });
+    }
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'ไม่มีสิทธิ์เข้าถึง (เฉพาะแอดมิน/บรรณารักษ์เท่านั้น)' });
+    }
+    return next();
+  }
+
+  function issueSession(req, res, userId) {
+    const token = generateSessionToken();
+    const tokenHash = hashSessionToken(token);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+    db.run(
+      'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+      [tokenHash, userId, expiresAt, now.toISOString()]
+    );
+    setSessionCookie(res, req, token);
+  }
+
+  // --- Public Reference & Auth Routes ---
   app.get('/api/ddc', (_req, res) => {
     res.json(DDC_CLASSES);
   });
 
-  app.get('/api/settings', (_req, res) => {
+  app.get('/api/auth/me', (req, res) => {
+    res.json({ user: req.user });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const ipKey = req.ip || req.socket?.remoteAddress || 'unknown';
+    const limitState = loginLimiter.check(ipKey);
+    if (!limitState.allowed) {
+      res.setHeader('Retry-After', String(limitState.retryAfterSec));
+      return res.status(429).json({ error: 'ลองเข้าสู่ระบบผิดหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่' });
+    }
+
+    const username = cleanStr(req.body?.username, 60).toLowerCase();
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!username || !password || password.length > 128) {
+      loginLimiter.recordFailure(ipKey);
+      return res.status(400).json({ error: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน' });
+    }
+
+    const userRow = db.get('SELECT id, password_hash FROM users WHERE username = ?', [username]);
+    if (!userRow) {
+      dummyVerify(password);
+      loginLimiter.recordFailure(ipKey);
+      return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
+    }
+
+    if (!verifyPassword(password, userRow.password_hash)) {
+      loginLimiter.recordFailure(ipKey);
+      return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
+    }
+
+    loginLimiter.clear(ipKey);
+    // Revoke any previous session cookie held by this client before minting a fresh one
+    if (req.sessionTokenHash) {
+      db.run('DELETE FROM sessions WHERE token_hash = ?', [req.sessionTokenHash]);
+    }
+    issueSession(req, res, userRow.id);
+    return res.json({ user: loadUserById(db, userRow.id) });
+  });
+
+  app.post('/api/auth/register', (req, res) => {
+    const ipKey = req.ip || req.socket?.remoteAddress || 'unknown';
+    const limitState = registerLimiter.check(ipKey);
+    if (!limitState.allowed) {
+      res.setHeader('Retry-After', String(limitState.retryAfterSec));
+      return res.status(429).json({ error: 'มีการสมัครสมาชิกถี่เกินไป กรุณารอสักครู่แล้วลองใหม่' });
+    }
+
+    const uCheck = validateUsername(req.body?.username);
+    if (!uCheck.ok) return res.status(400).json({ error: uCheck.error });
+
+    const pCheck = validatePassword(req.body?.password);
+    if (!pCheck.ok) return res.status(400).json({ error: pCheck.error });
+
+    const name = cleanStr(req.body?.name, 200);
+    const department = cleanStr(req.body?.department, 120);
+    const phone = cleanStr(req.body?.phone, 40);
+    if (!name) return res.status(400).json({ error: 'กรุณาระบุชื่อ-สกุล' });
+
+    const passwordHash = hashPassword(req.body.password);
+    const nowIso = new Date().toISOString();
+
+    let createdUserId;
+    try {
+      createdUserId = db.transaction(() => {
+        if (db.get('SELECT id FROM users WHERE username = ?', [uCheck.normalized])) {
+          const err = new Error(`ชื่อผู้ใช้ "${uCheck.normalized}" ถูกใช้งานแล้ว`);
+          err.statusCode = 409;
+          throw err;
+        }
+        const memberCode = nextMemberCode(db);
+        const memberInfo = db.run(
+          'INSERT INTO members (member_code, name, department, phone, created_at) VALUES (?, ?, ?, ?, ?)',
+          [memberCode, name, department, phone, nowIso]
+        );
+        // Role is always hardcoded to 'member' — never accept role from request body.
+        const userInfo = db.run(
+          "INSERT INTO users (username, password_hash, role, member_id, created_at) VALUES (?, ?, 'member', ?, ?)",
+          [uCheck.normalized, passwordHash, memberInfo.lastInsertRowid, nowIso]
+        );
+        return userInfo.lastInsertRowid;
+      });
+    } catch (err) {
+      registerLimiter.recordFailure(ipKey);
+      if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+      if (isUniqueError(err)) return res.status(409).json({ error: `ชื่อผู้ใช้ "${uCheck.normalized}" ถูกใช้งานแล้ว` });
+      throw err;
+    }
+
+    registerLimiter.recordFailure(ipKey);
+    if (req.sessionTokenHash) {
+      db.run('DELETE FROM sessions WHERE token_hash = ?', [req.sessionTokenHash]);
+    }
+    issueSession(req, res, createdUserId);
+    return res.status(201).json({ user: loadUserById(db, createdUserId) });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (req.sessionTokenHash) {
+      db.run('DELETE FROM sessions WHERE token_hash = ?', [req.sessionTokenHash]);
+    }
+    clearSessionCookie(res, req);
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/auth/change-password', requireAuth, (req, res) => {
+    const currentPassword = typeof req.body?.current_password === 'string' ? req.body.current_password : '';
+    const newPassword = typeof req.body?.new_password === 'string' ? req.body.new_password : '';
+
+    const pCheck = validatePassword(newPassword);
+    if (!pCheck.ok) return res.status(400).json({ error: pCheck.error });
+
+    const userRow = db.get('SELECT id, password_hash FROM users WHERE id = ?', [req.user.id]);
+    if (!userRow || !verifyPassword(currentPassword, userRow.password_hash)) {
+      return res.status(401).json({ error: 'รหัสผ่านปัจจุบันไม่ถูกต้อง' });
+    }
+
+    const nextHash = hashPassword(newPassword);
+    db.transaction(() => {
+      db.run('UPDATE users SET password_hash = ? WHERE id = ?', [nextHash, req.user.id]);
+      db.run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', [req.user.id, req.sessionTokenHash]);
+    });
+    return res.json({ ok: true, message: 'เปลี่ยนรหัสผ่านเรียบร้อยแล้ว' });
+  });
+
+  // --- Member Self-Service Read-Only Loans (Option 2) ---
+  app.get('/api/my/loans', requireAuth, (req, res) => {
+    const today = todayIso();
+    const { fine_per_day } = getSettings(db);
+    if (!req.user.member_id) {
+      return res.json({
+        summary: { active_loans: 0, overdue_loans: 0, returned_loans: 0, estimated_fine: 0 },
+        loans: [],
+      });
+    }
+
+    const loans = db
+      .all(
+        `SELECT l.*, b.book_code, b.title, b.author, b.call_number, b.ddc_code, b.ddc_main
+         FROM loans l JOIN books b ON b.id = l.book_id
+         WHERE l.member_id = ?
+         ORDER BY l.returned_at IS NOT NULL ASC, l.due_date ASC, l.id DESC`,
+        [req.user.member_id]
+      )
+      .map((row) => {
+        const overdue_days = row.returned_at ? 0 : Math.max(0, diffDays(today, row.due_date));
+        return {
+          ...row,
+          overdue_days,
+          is_overdue: !row.returned_at && overdue_days > 0,
+          estimated_fine: row.returned_at ? row.fine_amount : overdue_days * fine_per_day,
+        };
+      });
+
+    const active = loans.filter((l) => !l.returned_at);
+    const overdue = active.filter((l) => l.is_overdue);
+    const returned = loans.filter((l) => Boolean(l.returned_at));
+    const estimated_fine = active.reduce((sum, l) => sum + l.estimated_fine, 0);
+
+    return res.json({
+      summary: {
+        active_loans: active.length,
+        overdue_loans: overdue.length,
+        returned_loans: returned.length,
+        estimated_fine,
+      },
+      loans,
+    });
+  });
+
+  // --- Settings (Admin only) ---
+  app.get('/api/settings', requireAdmin, (_req, res) => {
     res.json(getSettings(db));
   });
 
-  app.put('/api/settings', (req, res) => {
+  app.put('/api/settings', requireAdmin, (req, res) => {
     const loanDays = parseStrictInt(req.body?.loan_days);
     const finePerDay = parseStrictInt(req.body?.fine_per_day);
     if (loanDays === null || loanDays < 1 || loanDays > 365) {
@@ -102,7 +491,8 @@ function createApp(db) {
     return res.json({ loan_days: loanDays, fine_per_day: finePerDay });
   });
 
-  app.get('/api/dashboard', (_req, res) => {
+  // --- Dashboard (Admin only) ---
+  app.get('/api/dashboard', requireAdmin, (_req, res) => {
     const today = todayIso();
     const { fine_per_day } = getSettings(db);
 
@@ -181,8 +571,8 @@ function createApp(db) {
     });
   });
 
-  // --- Books ---
-  app.get('/api/books', (req, res) => {
+  // --- Books (Read: any logged-in user; Write: admin only) ---
+  app.get('/api/books', requireAuth, (req, res) => {
     const clauses = [];
     const params = [];
     const q = cleanStr(req.query.q, 200);
@@ -191,8 +581,8 @@ function createApp(db) {
     const status = cleanStr(req.query.status, 20);
 
     if (q) {
-      const like = `%${q}%`;
-      clauses.push('(book_code LIKE ? OR title LIKE ? OR author LIKE ? OR isbn LIKE ? OR ddc_code LIKE ? OR call_number LIKE ?)');
+      const like = `%${escapeLike(q)}%`;
+      clauses.push("(book_code LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\' OR isbn LIKE ? ESCAPE '\\' OR ddc_code LIKE ? ESCAPE '\\' OR call_number LIKE ? ESCAPE '\\')");
       params.push(like, like, like, like, like, like);
     }
     if (ddcMain) {
@@ -200,8 +590,8 @@ function createApp(db) {
       params.push(ddcMain);
     }
     if (ddcPrefix) {
-      clauses.push('ddc_code LIKE ?');
-      params.push(`${ddcPrefix}%`);
+      clauses.push("ddc_code LIKE ? ESCAPE '\\'");
+      params.push(`${escapeLike(ddcPrefix)}%`);
     }
     if (status) {
       clauses.push('status = ?');
@@ -213,7 +603,7 @@ function createApp(db) {
     res.json(rows.map((r) => ({ ...r, ddc_name: getDdcName(r.ddc_main) })));
   });
 
-  app.post('/api/books', (req, res) => {
+  app.post('/api/books', requireAdmin, (req, res) => {
     const book_code = cleanStr(req.body?.book_code, 60);
     const title = cleanStr(req.body?.title, 300);
     const author = cleanStr(req.body?.author, 200);
@@ -250,7 +640,7 @@ function createApp(db) {
     }
   });
 
-  app.put('/api/books/:id', (req, res) => {
+  app.put('/api/books/:id', requireAdmin, (req, res) => {
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'รหัสหนังสือไม่ถูกต้อง' });
     const existing = db.get('SELECT * FROM books WHERE id = ?', [id]);
@@ -296,7 +686,7 @@ function createApp(db) {
     }
   });
 
-  app.delete('/api/books/:id', (req, res) => {
+  app.delete('/api/books/:id', requireAdmin, (req, res) => {
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'รหัสหนังสือไม่ถูกต้อง' });
     const existing = db.get('SELECT * FROM books WHERE id = ?', [id]);
@@ -314,21 +704,23 @@ function createApp(db) {
     return res.json({ ok: true });
   });
 
-  // --- Members ---
-  app.get('/api/members', (req, res) => {
+  // --- Members (Admin only) ---
+  app.get('/api/members', requireAdmin, (req, res) => {
     const q = cleanStr(req.query.q, 200);
     const params = [];
     let where = '';
     if (q) {
-      const like = `%${q}%`;
-      where = 'WHERE m.member_code LIKE ? OR m.name LIKE ? OR m.department LIKE ? OR m.phone LIKE ?';
+      const like = `%${escapeLike(q)}%`;
+      where = "WHERE m.member_code LIKE ? ESCAPE '\\' OR m.name LIKE ? ESCAPE '\\' OR m.department LIKE ? ESCAPE '\\' OR m.phone LIKE ? ESCAPE '\\'";
       params.push(like, like, like, like);
     }
     const rows = db.all(
       `SELECT m.*,
+              u.username AS account_username,
               COUNT(CASE WHEN l.returned_at IS NULL AND l.id IS NOT NULL THEN 1 END) AS active_loans,
               COUNT(l.id) AS total_loans
        FROM members m
+       LEFT JOIN users u ON u.member_id = m.id
        LEFT JOIN loans l ON l.member_id = m.id
        ${where}
        GROUP BY m.id
@@ -338,7 +730,7 @@ function createApp(db) {
     res.json(rows);
   });
 
-  app.post('/api/members', (req, res) => {
+  app.post('/api/members', requireAdmin, (req, res) => {
     const member_code = cleanStr(req.body?.member_code, 60);
     const name = cleanStr(req.body?.name, 200);
     const department = cleanStr(req.body?.department, 120);
@@ -361,7 +753,7 @@ function createApp(db) {
     }
   });
 
-  app.put('/api/members/:id', (req, res) => {
+  app.put('/api/members/:id', requireAdmin, (req, res) => {
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'รหัสสมาชิกไม่ถูกต้อง' });
     const existing = db.get('SELECT * FROM members WHERE id = ?', [id]);
@@ -389,7 +781,7 @@ function createApp(db) {
     }
   });
 
-  app.delete('/api/members/:id', (req, res) => {
+  app.delete('/api/members/:id', requireAdmin, (req, res) => {
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'รหัสสมาชิกไม่ถูกต้อง' });
     const existing = db.get('SELECT * FROM members WHERE id = ?', [id]);
@@ -408,7 +800,7 @@ function createApp(db) {
     return res.json({ ok: true });
   });
 
-  app.get('/api/members/:id/loans', (req, res) => {
+  app.get('/api/members/:id/loans', requireAdmin, (req, res) => {
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'รหัสสมาชิกไม่ถูกต้อง' });
     if (!db.get('SELECT id FROM members WHERE id = ?', [id])) {
@@ -431,8 +823,8 @@ function createApp(db) {
     return res.json(rows);
   });
 
-  // --- Loans ---
-  app.get('/api/loans', (req, res) => {
+  // --- Loans (Admin only) ---
+  app.get('/api/loans', requireAdmin, (req, res) => {
     const today = todayIso();
     const { fine_per_day } = getSettings(db);
     const status = cleanStr(req.query.status, 20) || 'active';
@@ -450,8 +842,8 @@ function createApp(db) {
     }
 
     if (q) {
-      const like = `%${q}%`;
-      clauses.push('(b.book_code LIKE ? OR b.title LIKE ? OR b.call_number LIKE ? OR m.member_code LIKE ? OR m.name LIKE ?)');
+      const like = `%${escapeLike(q)}%`;
+      clauses.push("(b.book_code LIKE ? ESCAPE '\\' OR b.title LIKE ? ESCAPE '\\' OR b.call_number LIKE ? ESCAPE '\\' OR m.member_code LIKE ? ESCAPE '\\' OR m.name LIKE ? ESCAPE '\\')");
       params.push(like, like, like, like, like);
     }
 
@@ -481,7 +873,7 @@ function createApp(db) {
     res.json(rows);
   });
 
-  app.post('/api/loans/borrow', (req, res) => {
+  app.post('/api/loans/borrow', requireAdmin, (req, res) => {
     const { loan_days } = getSettings(db);
     const bookId = parseId(req.body?.book_id);
     const bookCode = cleanStr(req.body?.book_code, 60);
@@ -545,7 +937,7 @@ function createApp(db) {
     return res.status(201).json(created);
   });
 
-  app.post('/api/loans/:id/return', (req, res) => {
+  app.post('/api/loans/:id/return', requireAdmin, (req, res) => {
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'รหัสรายการยืมไม่ถูกต้อง' });
 
@@ -588,21 +980,28 @@ function createApp(db) {
     return res.json(db.get('SELECT * FROM loans WHERE id = ?', [id]));
   });
 
-  // --- Backup & Restore ---
-  app.get('/api/backup', (_req, res) => {
+  // --- Backup & Restore (Admin only) ---
+  app.get('/api/backup', requireAdmin, (_req, res) => {
     const buf = db.exportBuffer();
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename="library-backup-${todayIso()}.db"`);
     res.send(buf);
   });
 
-  app.post('/api/restore', express.raw({ type: '*/*', limit: '20mb' }), async (req, res, next) => {
+  app.post('/api/restore', requireAdmin, express.raw({ type: '*/*', limit: '20mb' }), async (req, res) => {
     try {
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
         return res.status(400).json({ error: 'ไม่พบข้อมูลไฟล์สำรองที่อัปโหลด' });
       }
       await db.restoreBuffer(req.body);
-      return res.json({ ok: true, message: 'กู้คืนฐานข้อมูลเรียบร้อยแล้ว' });
+      // Re-issue session for the restoring admin if their username still exists; otherwise force clean login
+      const restoredAdmin = db.get("SELECT id FROM users WHERE username = ? AND role = 'admin'", [req.user.username]);
+      if (restoredAdmin) {
+        issueSession(req, res, restoredAdmin.id);
+        return res.json({ ok: true, message: 'กู้คืนฐานข้อมูลเรียบร้อยแล้ว' });
+      }
+      clearSessionCookie(res, req);
+      return res.json({ ok: true, require_relogin: true, message: 'กู้คืนฐานข้อมูลเรียบร้อยแล้ว กรุณาเข้าสู่ระบบใหม่' });
     } catch (err) {
       return res.status(400).json({ error: err.message || 'ไม่สามารถกู้คืนฐานข้อมูลได้' });
     }

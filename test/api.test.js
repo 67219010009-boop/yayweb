@@ -19,18 +19,32 @@ async function createTestServer() {
   });
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
+  let cookie = '';
   async function api(urlPath, options = {}) {
     const headers = { ...(options.headers || {}) };
+    if (cookie && !headers.Cookie) headers.Cookie = cookie;
     let body = options.body;
     if (body && typeof body === 'object' && !Buffer.isBuffer(body)) {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(body);
     }
     const res = await fetch(`${baseUrl}${urlPath}`, { ...options, headers, body });
+    const setCookie = res.headers.get('set-cookie');
+    if (setCookie) {
+      const pair = setCookie.split(';')[0];
+      cookie = pair.endsWith('=') ? '' : pair;
+    }
     const contentType = res.headers.get('content-type') || '';
     const data = contentType.includes('application/json') ? await res.json() : Buffer.from(await res.arrayBuffer());
     return { status: res.status, data, headers: res.headers };
   }
+
+  // Authenticate as default admin for admin API integration tests
+  const loginRes = await api('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'admin1234' },
+  });
+  assert.equal(loginRes.status, 200);
 
   async function cleanup() {
     await new Promise((resolve) => server.close(resolve));

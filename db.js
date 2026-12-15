@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const initSqlJs = require('sql.js');
+const { hashPassword } = require('./auth');
 
 const SQLITE_HEADER = 'SQLite format 3\0';
 const REQUIRED_SCHEMA = {
@@ -53,11 +54,29 @@ const SCHEMA_SQL = `
     value TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+    member_id INTEGER UNIQUE REFERENCES members(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_books_ddc_main ON books(ddc_main);
   CREATE INDEX IF NOT EXISTS idx_books_status ON books(status);
   CREATE INDEX IF NOT EXISTS idx_loans_book_id ON loans(book_id);
   CREATE INDEX IF NOT EXISTS idx_loans_member_id ON loans(member_id);
   CREATE INDEX IF NOT EXISTS idx_loans_returned_at ON loans(returned_at);
+  CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+  CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 `;
 
 let sqlPromise;
@@ -82,12 +101,36 @@ async function initDb(dbPath = path.join(__dirname, 'data', 'library.db')) {
     fs.renameSync(tmpPath, dbPath);
   }
 
+  function ensureDefaultAdmin(target) {
+    const stmt = target.prepare("SELECT COUNT(*) FROM users WHERE role = 'admin';");
+    let count = 0;
+    try {
+      if (stmt.step()) count = Number(stmt.get()[0] || 0);
+    } finally {
+      stmt.free();
+    }
+    if (count === 0) {
+      const adminUser = (process.env.ADMIN_USER || 'admin').trim().toLowerCase() || 'admin';
+      const adminPass = process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.length >= 8
+        ? process.env.ADMIN_PASSWORD
+        : 'admin1234';
+      target.run(
+        "INSERT OR IGNORE INTO users (username, password_hash, role, member_id, created_at) VALUES (?, ?, 'admin', NULL, ?);",
+        [adminUser, hashPassword(adminPass), new Date().toISOString()]
+      );
+      return true;
+    }
+    return false;
+  }
+
   function ensureReady(saveNow) {
     sqlite.run('PRAGMA foreign_keys = ON;');
     sqlite.run(SCHEMA_SQL);
     sqlite.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('loan_days', '7');");
     sqlite.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('fine_per_day', '5');");
-    if (saveNow) persist();
+    const seededAdmin = ensureDefaultAdmin(sqlite);
+    sqlite.run('DELETE FROM sessions WHERE expires_at <= ?;', [new Date().toISOString()]);
+    if (saveNow || seededAdmin) persist();
   }
 
   ensureReady(!exists);
@@ -188,10 +231,13 @@ async function initDb(dbPath = path.join(__dirname, 'data', 'library.db')) {
         }
       }
 
-      // Validate candidate is usable before closing the live DB handle
+      // Validate candidate is usable, upgrade auth tables if restoring a legacy backup, and clear stale sessions
       candidate.run('PRAGMA foreign_keys = ON;');
+      candidate.run(SCHEMA_SQL);
       candidate.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('loan_days', '7');");
       candidate.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('fine_per_day', '5');");
+      ensureDefaultAdmin(candidate);
+      candidate.run('DELETE FROM sessions;');
     } catch (err) {
       if (candidate) candidate.close();
       throw err;
