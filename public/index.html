@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ระบบยืม-คืนหนังสือห้องสมุด (ดิวอี้ DDC)</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">DDC</span>
+        <div>
+          <h1 class="brand-title">ระบบยืม-คืนหนังสือห้องสมุด</h1>
+          <p class="brand-sub">จัดเก็บหมวดหมู่ทศนิยมดิวอี้ (000–900)</p>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="เมนูหลัก">
+        <button type="button" class="tab is-active" role="tab" id="tab-btn-dashboard" aria-selected="true" aria-controls="panel-dashboard" data-tab="dashboard">ภาพรวม</button>
+        <button type="button" class="tab" role="tab" id="tab-btn-loans" aria-selected="false" aria-controls="panel-loans" data-tab="loans">ยืม-คืน</button>
+        <button type="button" class="tab" role="tab" id="tab-btn-books" aria-selected="false" aria-controls="panel-books" data-tab="books">คลังหนังสือดิวอี้</button>
+        <button type="button" class="tab" role="tab" id="tab-btn-members" aria-selected="false" aria-controls="panel-members" data-tab="members">สมาชิก</button>
+      </nav>
+    </div>
+  </header>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <main class="container main">
+    <!-- TAB 1: DASHBOARD -->
+    <section id="panel-dashboard" class="panel" role="tabpanel" aria-labelledby="tab-btn-dashboard">
+      <div class="kpi-grid">
+        <article class="kpi-card">
+          <span class="kpi-label">หนังสือทั้งหมด</span>
+          <strong class="kpi-value" id="kpi-total-books">0</strong>
+        </article>
+        <article class="kpi-card kpi-ok">
+          <span class="kpi-label">พร้อมให้ยืม</span>
+          <strong class="kpi-value" id="kpi-available-books">0</strong>
+        </article>
+        <article class="kpi-card kpi-warn">
+          <span class="kpi-label">กำลังถูกยืม</span>
+          <strong class="kpi-value" id="kpi-borrowed-books">0</strong>
+        </article>
+        <article class="kpi-card kpi-danger">
+          <span class="kpi-label">เกินกำหนดคืน</span>
+          <strong class="kpi-value" id="kpi-overdue-loans">0</strong>
+        </article>
+      </div>
+
+      <div class="grid-two">
+        <section class="card">
+          <div class="card-head">
+            <h2 id="ddc-overview-title">หมวดหมู่ทศนิยมดิวอี้ (000–900)</h2>
+            <span class="hint">คลิกหมวดเพื่อดูหนังสือในชั้นนั้น</span>
+          </div>
+          <div id="ddc-overview-list" class="ddc-list"></div>
+        </section>
+
+        <div class="stack">
+          <section class="card">
+            <div class="card-head">
+              <h2 id="overdue-table-title">หนังสือเกินกำหนดคืน</h2>
+            </div>
+            <div tabindex="0" role="region" aria-labelledby="overdue-table-title" class="table-wrapper">
+              <table class="data-table" id="overdue-table">
+                <thead>
+                  <tr>
+                    <th>หนังสือ</th>
+                    <th>ผู้ยืม</th>
+                    <th>กำหนดคืน</th>
+                    <th>ค่าปรับประมาณการ</th>
+                    <th>จัดการ</th>
+                  </tr>
+                </thead>
+                <tbody id="overdue-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2 id="settings-form-title">ตั้งค่าการยืม-คืน</h2>
+            <form id="settings-form" class="inline-form" aria-labelledby="settings-form-title">
+              <div class="field">
+                <label for="setting-loan-days">จำนวนวันให้ยืม (วัน)</label>
+                <input type="number" id="setting-loan-days" name="loan_days" min="1" max="365" required>
+              </div>
+              <div class="field">
+                <label for="setting-fine-per-day">ค่าปรับเกินกำหนด (บาท/วัน)</label>
+                <input type="number" id="setting-fine-per-day" name="fine_per_day" min="0" max="10000" required>
+              </div>
+              <button type="submit" class="btn btn-primary">บันทึกตั้งค่า</button>
+            </form>
+          </section>
+
+          <section class="card">
+            <h2>สำรองและกู้คืนฐานข้อมูล (.db)</h2>
+            <p class="hint">ข้อมูลทั้งหมดเก็บอยู่ในไฟล์ <code>data/library.db</code> ไฟล์เดียว สามารถดาวน์โหลดเก็บไว้หรืออัปโหลดกู้คืนได้ทันที</p>
+            <div class="backup-actions">
+              <a href="/api/backup" class="btn btn-secondary">ดาวน์โหลดไฟล์สำรอง (.db)</a>
+              <label class="btn btn-outline file-label" for="restore-file">เลือกไฟล์กู้คืน (.db)</label>
+              <input type="file" id="restore-file" accept=".db,.sqlite,.sqlite3" class="visually-hidden">
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LOANS -->
+    <section id="panel-loans" class="panel" role="tabpanel" aria-labelledby="tab-btn-loans" hidden>
+      <section class="card">
+        <h2 id="borrow-form-title">บันทึกการยืมหนังสือ</h2>
+        <form id="borrow-form" class="form-grid" aria-labelledby="borrow-form-title">
+          <div class="field">
+            <label for="borrow-member">รหัสหรือชื่อสมาชิก <span aria-hidden="true">*</span></label>
+            <input type="text" id="borrow-member" name="member_input" list="members-datalist" required autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="พิมพ์รหัส เช่น M-001 หรือเลือกจากรายการ">
+            <datalist id="members-datalist"></datalist>
+          </div>
+          <div class="field">
+            <label for="borrow-book">รหัสทะเบียนหรือชื่อหนังสือ (เฉพาะเล่มที่ว่าง) <span aria-hidden="true">*</span></label>
+            <input type="text" id="borrow-book" name="book_input" list="available-books-datalist" required autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="พิมพ์หรือยิงบาร์โค้ด เช่น BK-001">
+            <datalist id="available-books-datalist"></datalist>
+          </div>
+          <div class="field">
+            <label for="borrow-due-date">วันกำหนดคืน</label>
+            <input type="date" id="borrow-due-date" name="due_date" required>
+          </div>
+          <div class="field">
+            <label for="borrow-notes">หมายเหตุ (ถ้ามี)</label>
+            <input type="text" id="borrow-notes" name="notes" maxlength="300">
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">บันทึกการยืม</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="toolbar">
+          <h2 id="loans-table-title">รายการยืม-คืน</h2>
+          <div class="toolbar-controls">
+            <div class="pill-group" role="group" aria-label="กรองสถานะการยืม">
+              <button type="button" class="pill is-active" data-loan-status="active">กำลังยืม</button>
+              <button type="button" class="pill" data-loan-status="overdue">เกินกำหนด</button>
+              <button type="button" class="pill" data-loan-status="returned">คืนแล้ว</button>
+              <button type="button" class="pill" data-loan-status="all">ทั้งหมด</button>
+            </div>
+            <search>
+              <form id="loan-search-form" class="search-form">
+                <label for="loan-search" class="visually-hidden">ค้นหารายการยืม-คืน</label>
+                <input type="search" id="loan-search" name="q" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="ค้นหารหัส/ชื่อหนังสือ/ผู้ยืม...">
+              </form>
+            </search>
+          </div>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="loans-table-title" class="table-wrapper">
+          <table class="data-table" id="loans-table">
+            <thead>
+              <tr>
+                <th>หนังสือ (เลขเรียก)</th>
+                <th>ผู้ยืม</th>
+                <th>วันที่ยืม</th>
+                <th>กำหนดคืน</th>
+                <th>สถานะ / ค่าปรับ</th>
+                <th>จัดการ</th>
+              </tr>
+            </thead>
+            <tbody id="loans-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- TAB 3: BOOKS (DDC) -->
+    <section id="panel-books" class="panel" role="tabpanel" aria-labelledby="tab-btn-books" hidden>
+      <section class="card">
+        <div class="toolbar">
+          <h2 id="books-table-title">คลังหนังสือจัดเก็บแบบดิวอี้ (DDC)</h2>
+          <button type="button" class="btn btn-primary" id="btn-add-book">+ เพิ่มหนังสือใหม่</button>
+        </div>
+
+        <div id="ddc-filter-pills" class="ddc-pills" role="group" aria-label="กรองตามหมวดดิวอี้"></div>
+
+        <search>
+          <form id="book-search-form" class="filter-bar">
+            <div class="field grow">
+              <label for="book-search" class="visually-hidden">ค้นหาหนังสือ</label>
+              <input type="search" id="book-search" name="q" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="ค้นหาชื่อเรื่อง, ผู้แต่ง, รหัสทะเบียน, ISBN หรือเลขหมู่ดิวอี้...">
+            </div>
+            <div class="field">
+              <label for="book-status-filter" class="visually-hidden">สถานะหนังสือ</label>
+              <select id="book-status-filter" name="status">
+                <option value="">ทุกสถานะ</option>
+                <option value="available">ว่าง</option>
+                <option value="borrowed">ถูกยืม</option>
+                <option value="damaged">ชำรุด</option>
+                <option value="lost">สูญหาย</option>
+              </select>
+            </div>
+          </form>
+        </search>
+
+        <div tabindex="0" role="region" aria-labelledby="books-table-title" class="table-wrapper">
+          <table class="data-table" id="books-table">
+            <thead>
+              <tr>
+                <th>เลขเรียกหนังสือ</th>
+                <th>หมวดดิวอี้</th>
+                <th>รหัสทะเบียน</th>
+                <th>ชื่อหนังสือ / ผู้แต่ง</th>
+                <th>สถานะ</th>
+                <th>จัดการ</th>
+              </tr>
+            </thead>
+            <tbody id="books-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- TAB 4: MEMBERS -->
+    <section id="panel-members" class="panel" role="tabpanel" aria-labelledby="tab-btn-members" hidden>
+      <section class="card">
+        <div class="toolbar">
+          <h2 id="members-table-title">ทะเบียนสมาชิกผู้ยืม</h2>
+          <div class="toolbar-controls">
+            <search>
+              <form id="member-search-form" class="search-form">
+                <label for="member-search" class="visually-hidden">ค้นหาสมาชิก</label>
+                <input type="search" id="member-search" name="q" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="ค้นหารหัส, ชื่อ, ชั้นเรียน/แผนก, เบอร์โทร...">
+              </form>
+            </search>
+            <button type="button" class="btn btn-primary" id="btn-add-member">+ เพิ่มสมาชิก</button>
+          </div>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="members-table-title" class="table-wrapper">
+          <table class="data-table" id="members-table">
+            <thead>
+              <tr>
+                <th>รหัสสมาชิก</th>
+                <th>ชื่อ-สกุล</th>
+                <th>ชั้นเรียน / แผนก</th>
+                <th>เบอร์ติดต่อ</th>
+                <th>กำลังยืม / รวม</th>
+                <th>จัดการ</th>
+              </tr>
+            </thead>
+            <tbody id="members-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <!-- DIALOG: ADD / EDIT BOOK -->
+  <dialog id="book-dialog" class="modal" aria-labelledby="book-dialog-title">
+    <h1 id="book-dialog-title" class="modal-title">เพิ่มหนังสือใหม่</h1>
+    <form id="book-form" class="modal-form">
+      <input type="hidden" id="book-id" name="id">
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="book-code">รหัสทะเบียนหนังสือ <span aria-hidden="true">*</span></label>
+          <input type="text" id="book-code" name="book_code" required autofocus autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="เช่น BK-0001">
+        </div>
+        <div class="field">
+          <label for="book-ddc-select">เลือกหมวดหลักดิวอี้ (000–900)</label>
+          <select id="book-ddc-select" name="ddc_select"></select>
+        </div>
+        <div class="field">
+          <label for="book-ddc-code">เลขหมู่ดิวอี้ <span aria-hidden="true">*</span></label>
+          <input type="text" id="book-ddc-code" name="ddc_code" required pattern="\d{3}(\.\d{1,6})?" inputmode="decimal" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="เช่น 005.133 หรือ 800" aria-describedby="ddc-help">
+          <span id="ddc-help" class="hint">ตัวเลข 3 หลัก และทศนิยมไม่เกิน 6 ตำแหน่ง</span>
+        </div>
+        <div class="field">
+          <label for="book-call-number">เลขเรียกหนังสือ (Call Number)</label>
+          <input type="text" id="book-call-number" name="call_number" autocorrect="off" spellcheck="false" placeholder="เช่น 005.133 ส12พ (เว้นว่างใช้เลขหมู่)">
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="book-title">ชื่อหนังสือ <span aria-hidden="true">*</span></label>
+        <input type="text" id="book-title" name="title" required maxlength="300">
+      </div>
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="book-author">ผู้แต่ง</label>
+          <input type="text" id="book-author" name="author" maxlength="200">
+        </div>
+        <div class="field">
+          <label for="book-isbn">ISBN</label>
+          <input type="text" id="book-isbn" name="isbn" maxlength="40" autocorrect="off" autocapitalize="none" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="book-publisher">สำนักพิมพ์</label>
+          <input type="text" id="book-publisher" name="publisher" maxlength="200">
+        </div>
+        <div class="field">
+          <label for="book-year">ปีที่พิมพ์</label>
+          <input type="text" id="book-year" name="publish_year" maxlength="20" inputmode="numeric">
+        </div>
+      </div>
+
+      <div class="field" id="book-status-wrap">
+        <label for="book-status">สถานะหนังสือ</label>
+        <select id="book-status" name="status">
+          <option value="available">ว่าง (พร้อมให้ยืม)</option>
+          <option value="damaged">ชำรุด</option>
+          <option value="lost">สูญหาย</option>
+        </select>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close-dialog="book-dialog">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary">บันทึกหนังสือ</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG: ADD / EDIT MEMBER -->
+  <dialog id="member-dialog" class="modal" aria-labelledby="member-dialog-title">
+    <h1 id="member-dialog-title" class="modal-title">เพิ่มสมาชิกใหม่</h1>
+    <form id="member-form" class="modal-form">
+      <input type="hidden" id="member-id" name="id">
+      <div class="field">
+        <label for="member-code">รหัสสมาชิก <span aria-hidden="true">*</span></label>
+        <input type="text" id="member-code" name="member_code" required autofocus autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="เช่น M-001">
+      </div>
+      <div class="field">
+        <label for="member-name">ชื่อ-สกุล <span aria-hidden="true">*</span></label>
+        <input type="text" id="member-name" name="name" required maxlength="200" autocomplete="name">
+      </div>
+      <div class="field">
+        <label for="member-department">ชั้นเรียน / แผนก</label>
+        <input type="text" id="member-department" name="department" maxlength="120" placeholder="เช่น ม.4/1 หรือ ฝ่ายวิชาการ">
+      </div>
+      <div class="field">
+        <label for="member-phone">เบอร์ติดต่อ</label>
+        <input type="tel" id="member-phone" name="phone" maxlength="40" autocomplete="tel">
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close-dialog="member-dialog">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary">บันทึกสมาชิก</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG: RETURN BOOK -->
+  <dialog id="return-dialog" class="modal" aria-labelledby="return-dialog-title">
+    <h1 id="return-dialog-title" class="modal-title">บันทึกการคืนหนังสือ</h1>
+    <p id="return-summary" class="summary-box"></p>
+    <form id="return-form" class="modal-form">
+      <input type="hidden" id="return-loan-id" name="loan_id">
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="return-date">วันที่คืน</label>
+          <input type="date" id="return-date" name="returned_at" required>
+        </div>
+        <div class="field">
+          <label for="return-fine">ค่าปรับ (บาท)</label>
+          <input type="number" id="return-fine" name="fine_amount" min="0" max="1000000" required autofocus>
+        </div>
+      </div>
+      <div class="field">
+        <label for="return-book-status">สภาพหนังสือตอนคืน</label>
+        <select id="return-book-status" name="book_status">
+          <option value="available">ปกติ (พร้อมให้ยืมต่อ)</option>
+          <option value="damaged">ชำรุด</option>
+          <option value="lost">สูญหาย</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="return-notes">หมายเหตุ</label>
+        <input type="text" id="return-notes" name="notes" maxlength="300">
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close-dialog="return-dialog">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary">ยืนยันรับคืน</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG: MEMBER LOAN HISTORY -->
+  <dialog id="history-dialog" class="modal modal-wide" closedby="any" aria-labelledby="history-dialog-title">
+    <h1 id="history-dialog-title" class="modal-title">ประวัติการยืม-คืน</h1>
+    <div tabindex="0" role="region" aria-labelledby="history-dialog-title" class="table-wrapper">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>หนังสือ</th>
+            <th>วันที่ยืม</th>
+            <th>กำหนดคืน</th>
+            <th>วันที่คืน</th>
+            <th>ค่าปรับ</th>
+          </tr>
+        </thead>
+        <tbody id="history-tbody"></tbody>
+      </table>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-primary" autofocus data-close-dialog="history-dialog">ปิด</button>
+    </div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>
